@@ -208,10 +208,7 @@ pub(crate) fn response_body(raw: &[u8]) -> Option<Vec<u8>> {
 pub(crate) fn dechunk(body: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(body.len());
     let mut rest = body;
-    loop {
-        let Some(end) = find(rest, b"\r\n") else {
-            break;
-        };
+    while let Some(end) = find(rest, b"\r\n") {
         let line = core::str::from_utf8(&rest[..end]).unwrap_or("");
         let Ok(size) = usize::from_str_radix(line.split(';').next().unwrap_or(line).trim(), 16)
         else {

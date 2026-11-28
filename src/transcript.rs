@@ -118,11 +118,7 @@ fn request_delta_text(previous: Option<&Value>, current: Option<&Value>) -> Stri
     else {
         return request_text(Some(current));
     };
-    let common = new
-        .iter()
-        .zip(prev)
-        .take_while(|(new, prev)| new == prev)
-        .count();
+    let common = common_prefix_len(&new, &prev);
     if common == 0 {
         return request_text(Some(current));
     }
@@ -130,9 +126,9 @@ fn request_delta_text(previous: Option<&Value>, current: Option<&Value>) -> Stri
 }
 
 /// How many messages the request section of turn `index` would show, or None
-/// when no request was captured for it. Mirrors the skip logic of
-/// `request_delta_text`, so the hidden-request summary counts exactly what the
-/// expanded section would render.
+/// when no request was captured for it. It skips the same prefix that
+/// `request_delta_text` skips, so the hidden-request summary counts exactly
+/// what the expanded section would render.
 fn request_message_count(turns: &[Turn], index: usize) -> Option<usize> {
     let current = turns[index].request.as_ref().and_then(request_messages)?;
     let common = index
@@ -140,15 +136,15 @@ fn request_message_count(turns: &[Turn], index: usize) -> Option<usize> {
         .and_then(|previous| {
             turns[previous].request.as_ref().and_then(request_messages)
         })
-        .map(|previous| {
-            current
-                .iter()
-                .zip(previous)
-                .take_while(|(new, prev)| new == prev)
-                .count()
-        })
+        .map(|previous| common_prefix_len(&current, &previous))
         .unwrap_or(0);
     Some(current.len() - common)
+}
+
+/// Messages at the front of `new` that are identical to the front of `prev`,
+/// one shared request message per tool round trip.
+fn common_prefix_len(new: &[Value], prev: &[Value]) -> usize {
+    new.iter().zip(prev).take_while(|(new, prev)| new == prev).count()
 }
 
 fn turn_request_text(turns: &[Turn], index: usize) -> String {

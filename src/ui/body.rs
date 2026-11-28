@@ -46,6 +46,13 @@ pub(crate) fn wrapped_rows(line: &Line, width: usize) -> usize {
     line.width().div_ceil(width.max(1)).max(1)
 }
 
+/// Display rows a whole body takes at `width`: the sum of its lines' wrapped
+/// rows. The scroll range and the timeline anchors both count rows with
+/// `wrapped_rows`, so they cannot disagree.
+pub(crate) fn wrapped_total(lines: &[Line], width: usize) -> usize {
+    lines.iter().map(|line| wrapped_rows(line, width)).sum()
+}
+
 /// Number of newlines in the first `chars` characters of `text`.
 fn newlines_before(text: &str, chars: usize) -> usize {
     text.chars().take(chars).filter(|&c| c == '\n').count()

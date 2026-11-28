@@ -11,7 +11,7 @@ use crate::chat::turn::SegKind;
 use crate::style::{DIM, TOOL_ORANGE};
 use crate::text::middle_elide;
 use crate::transcript::stats_text;
-use crate::ui::body::{render_body, segment_anchor_rows, wrapped_rows};
+use crate::ui::body::{render_body, segment_anchor_rows, wrapped_total};
 use crate::ui::tab_bar::build_tab_line;
 use crate::ui::timeline::{keep_row_visible, timeline_body};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -149,11 +149,7 @@ fn render_chat_panes(frame: &mut ratatui::Frame, app: &mut App, content: &[Rect]
         app.body_rows = visible;
         // The body wraps at its inner width, so the scroll range must be
         // measured in wrapped display rows, not logical lines.
-        let body_rows = body
-            .lines
-            .iter()
-            .map(|line| wrapped_rows(line, inner_width))
-            .sum::<usize>();
+        let body_rows = wrapped_total(&body.lines, inner_width);
         let max = body_rows.saturating_sub(visible).min(u16::MAX as usize) as u16;
         if c.follow {
             c.scroll = max

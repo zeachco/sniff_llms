@@ -1,7 +1,8 @@
 //! The timeline pane: one row per thinking / answer / tool segment.
 
+use crate::style::DIM;
 use crate::text::format_duration;
-use crate::ui::{Chat, DIM};
+use crate::ui::Chat;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 

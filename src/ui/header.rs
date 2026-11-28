@@ -7,19 +7,15 @@
 use crate::app::App;
 use crate::llamacpp::{slot_bar, sparkline};
 use crate::rate::format_rate;
+use crate::style::{CYAN, DIM, GREEN, YELLOW};
 use crate::text::human_count;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 
 /// Cells of the throughput graph. Small enough that the rate, the session
 /// counts and the slot summary share one row on an 80-column terminal; on a
 /// narrow one the tail of the row is clipped rather than wrapped.
 const GRAPH_CELLS: usize = 20;
-
-const DIM: Style = Style::new().fg(Color::DarkGray);
-const GREEN: Style = Style::new().fg(Color::Green);
-const YELLOW: Style = Style::new().fg(Color::Yellow);
-const CYAN: Style = Style::new().fg(Color::Cyan);
 
 /// The header: the total token rate of every session, then the plugin's slot
 /// rows unless the user hid them with `s`.

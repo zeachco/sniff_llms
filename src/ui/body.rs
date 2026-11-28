@@ -2,9 +2,10 @@
 //! which each timeline segment starts in it.
 
 use crate::chat::turn::Turn;
+use crate::style::TOOL_ORANGE;
 use crate::text::compact_arguments;
 use crate::transcript::{Section, turn_sections};
-use crate::ui::{Chat, SegKind, TOOL_ORANGE};
+use crate::ui::{Chat, SegKind};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 

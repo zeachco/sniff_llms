@@ -7,6 +7,7 @@ mod json;
 mod llamacpp;
 mod namer;
 mod rate;
+mod style;
 mod subagent;
 mod text;
 mod transcript;

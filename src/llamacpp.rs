@@ -19,8 +19,9 @@
 
 use crate::chat::Chat;
 use crate::json::str_field;
+use crate::style::{CYAN, DIM, GREEN, RED};
 use crate::text::{human_count, middle_elide};
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -52,11 +53,6 @@ const MODEL_NAME_MAX: usize = 30;
 const BAR_MAX: usize = 12;
 
 const SPARK: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-
-const DIM: Style = Style::new().fg(Color::DarkGray);
-const GREEN: Style = Style::new().fg(Color::Green);
-const RED: Style = Style::new().fg(Color::Red);
-const CYAN: Style = Style::new().fg(Color::Cyan);
 
 /// The key of a server's whole-slot history, which shares the map with the
 /// per-model histories. No model is named this.

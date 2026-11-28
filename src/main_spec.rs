@@ -9,9 +9,9 @@ use crate::llamacpp::{
     url_encode,
 };
 use crate::rate::{Meter, format_rate};
+use crate::style::TOOL_ORANGE;
 use crate::text::{first_chars, format_duration, human_count, last_chars, middle_elide};
 use crate::transcript::{render_chat, stats_text, tool_calls_text};
-use crate::ui::TOOL_ORANGE;
 use crate::ui::body::{render_body, segment_anchor_rows};
 use crate::ui::status_bar;
 use crate::ui::tab_bar::build_tab_line;

@@ -1,7 +1,7 @@
 //! The tab bar: the window of tabs that fits, with overflow indicators, and
 //! the column range of each visible tab so a mouse click can select it.
 
-use crate::ui::DIM;
+use crate::style::DIM;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 

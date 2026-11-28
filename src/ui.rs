@@ -8,6 +8,7 @@ pub(crate) mod timeline;
 use crate::app::App;
 use crate::chat::Chat;
 use crate::chat::turn::SegKind;
+use crate::style::{DIM, TOOL_ORANGE};
 use crate::text::middle_elide;
 use crate::transcript::stats_text;
 use crate::ui::body::{render_body, segment_anchor_rows, wrapped_rows};
@@ -20,10 +21,6 @@ use ratatui::widgets::{Block, Paragraph, Wrap};
 
 /// The keymap shown by the `?` panel; one wrap-friendly line.
 const HELP_TEXT: &str = " ←/→ chat · n next running · ↑/↓ scroll · PgUp/PgDn page · Home top · End follow · wheel body or timeline · click a tab or timeline row · x close · X clean finished · m merge into left · g group · u ungroup · t requests on/off · s llama.cpp slots on/off · d dump · a auto-clean · r rename · R ai-name · ? help · q quit ";
-
-const DIM: Style = Style::new().fg(Color::DarkGray);
-
-pub(crate) const TOOL_ORANGE: Color = Color::Rgb(255, 165, 0);
 
 impl SegKind {
     fn color(self) -> Color {

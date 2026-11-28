@@ -16,6 +16,8 @@ sniff_llms -i en0,utun3       # LAN and VPN, one ngrep each
 The alias runs `cargo run --release --` against this project's manifest and
 passes through all additional arguments.
 
+https://github.com/user-attachments/assets/be4da6ce-6ed5-4b50-b328-16e78440332c
+
 ## Interfaces and capture rights
 
 BSD/macOS libpcap has no `any` pseudo-device: interfaces have to be named and

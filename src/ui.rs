@@ -230,10 +230,6 @@ fn render_chat_panes(frame: &mut ratatui::Frame, app: &mut App, content: &[Rect]
     }
 }
 
-/// The bottom line: the rename editor when active, the keymap while the help
-/// is open, the status message otherwise. The message gets the whole row when
-/// the help is closed, so long paths and ids are not truncated on narrow
-/// terminals; the keymap lives in the `?` panel.
 /// Rows the keymap panel needs at this width. The help text is one long line
 /// that wraps, so a narrow terminal needs more rows for it. Six at most: below
 /// that the tail of the keymap is clipped rather than squeezing the body away.
@@ -255,6 +251,10 @@ fn help_rows(width: u16) -> u16 {
     u16::try_from(rows.min(6)).unwrap_or(6).max(2)
 }
 
+/// The footer: the rename editor when active, the keymap while the help is
+/// open, the status message otherwise. The message gets the whole width when
+/// the help is closed, so long paths and ids are not truncated on narrow
+/// terminals; when the help is open the footer grows to `help_rows` rows.
 pub(crate) fn status_bar(app: &App, width: u16) -> Text<'static> {
     if let Some(buf) = app.rename.as_ref() {
         return Text::from(Line::from(vec![

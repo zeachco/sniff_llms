@@ -163,6 +163,10 @@ pub(crate) fn thread_key_from_body(body: &Value) -> Option<String> {
 }
 
 /// First balanced JSON object in `s`, scanning past SSE `data:` prefixes.
+/// A second copy of `extract_objects`' scanner, kept separate on purpose: this
+/// one reads one object out of a payload that is already complete, while
+/// `extract_objects` drains a growing buffer and keeps the incomplete tail for
+/// the next packet. One caller each, and the two fail differently.
 fn first_json(s: &str) -> Option<Value> {
     let start = s.find('{')?;
     let bytes = s.as_bytes();

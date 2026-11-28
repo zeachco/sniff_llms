@@ -56,12 +56,12 @@ pub(crate) fn draw(frame: &mut ratatui::Frame, app: &mut App) {
     let header_lines = header::lines(app, areas_width as usize);
     // The keymap panel takes as many bottom rows as the wrapped help text
     // needs; the status message has the single row otherwise.
-    let help = if app.help { help_rows(areas_width) } else { 1 };
+    let help = if app.help { help_rows(areas_width) } else { STATUS_ROWS };
     let areas = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(header_lines.len() as u16),
-            Constraint::Length(3),
+            Constraint::Length(TAB_BAR_ROWS),
             Constraint::Min(1),
             Constraint::Length(help),
         ])
@@ -226,8 +226,20 @@ fn render_chat_panes(frame: &mut ratatui::Frame, app: &mut App, content: &[Rect]
 /// Rows the keymap panel needs at this width. The help text is one long line
 /// that wraps, so a narrow terminal needs more rows for it. Six at most: below
 /// that the tail of the keymap is clipped rather than squeezing the body away.
+/// Rows the bordered tab bar block always takes.
+const TAB_BAR_ROWS: u16 = 3;
+/// Rows the footer takes while the help panel is closed: the status line only.
+const STATUS_ROWS: u16 = 1;
+/// Narrowest width the wrap math assumes: below it the panel is already at its
+/// minimum, so the tail of the keymap is clipped.
+const HELP_MIN_WIDTH: usize = 20;
+/// Most rows the keymap panel may take; beyond that the body would starve.
+const HELP_MAX_ROWS: usize = 6;
+/// Fewest rows the keymap panel takes, even for a wide terminal.
+const HELP_MIN_ROWS: usize = 2;
+
 fn help_rows(width: u16) -> u16 {
-    let width = usize::from(width.max(20));
+    let width = usize::from(width.max(HELP_MIN_WIDTH as u16));
     let mut rows = 1usize;
     let mut used = 0usize;
     for word in HELP_TEXT.split(' ') {
@@ -241,7 +253,8 @@ fn help_rows(width: u16) -> u16 {
             used += gap + word;
         }
     }
-    u16::try_from(rows.min(6)).unwrap_or(6).max(2)
+    let clamped = rows.min(HELP_MAX_ROWS).max(HELP_MIN_ROWS);
+    u16::try_from(clamped).unwrap_or(HELP_MAX_ROWS as u16)
 }
 
 /// The footer: the rename editor when active, the keymap while the help is

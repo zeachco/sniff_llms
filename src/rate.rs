@@ -116,8 +116,11 @@ impl Meter {
 
 /// A rate as the UI shows it: one decimal while it is small, none once it is
 /// big enough that the decimal means nothing.
+/// Above this the decimal on tok/s is noise, so it is dropped.
+const ONE_DECIMAL_MAX_RATE: f64 = 100.0;
+
 pub(crate) fn format_rate(rate: f64) -> String {
-    if rate >= 100.0 {
+    if rate >= ONE_DECIMAL_MAX_RATE {
         format!("{rate:.0} tok/s")
     } else {
         format!("{rate:.1} tok/s")

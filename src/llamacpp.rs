@@ -45,8 +45,8 @@ const HISTORY: usize = 45;
 const MAX_ROWS: usize = 4;
 /// Servers asked per round, so a capture of many flows cannot fan out.
 const MAX_SERVERS: usize = 8;
-/// Graph cells per header row.
-const GRAPH_CELLS: usize = 12;
+/// Cells of a model's slot graph, one per recent sample.
+const SLOT_GRAPH_CELLS: usize = 12;
 /// Longest model name shown before it is middle-elided.
 const MODEL_NAME_MAX: usize = 30;
 /// Slots drawn by the bar; beyond that the numbers carry the message.
@@ -727,7 +727,7 @@ fn model_row(endpoint: &str, model: &SlotModel, history: &[f64], rate: f64) -> L
         spans.push(Span::styled(format!(" {} ctx", human_count(ctx)), DIM));
     }
     spans.push(Span::raw("  "));
-    spans.push(Span::styled(sparkline(history, GRAPH_CELLS), CYAN));
+    spans.push(Span::styled(sparkline(history, SLOT_GRAPH_CELLS), CYAN));
     if rate > 0.0 {
         spans.push(Span::raw(format!(" {}", crate::rate::format_rate(rate))));
     }

@@ -15,7 +15,7 @@ use ratatui::text::{Line, Span};
 /// Cells of the throughput graph. Small enough that the rate, the session
 /// counts and the slot summary share one row on an 80-column terminal; on a
 /// narrow one the tail of the row is clipped rather than wrapped.
-const GRAPH_CELLS: usize = 20;
+const RATE_GRAPH_CELLS: usize = 20;
 
 /// The header: the total token rate of every session, then the plugin's slot
 /// rows unless the user hid them with `s`.
@@ -37,7 +37,7 @@ fn throughput_line(app: &App) -> Line<'static> {
         Span::styled(
             format!(
                 " {}",
-                sparkline(&app.rate_history(GRAPH_CELLS), GRAPH_CELLS)
+                sparkline(&app.rate_history(RATE_GRAPH_CELLS), RATE_GRAPH_CELLS)
             ),
             CYAN,
         ),

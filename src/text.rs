@@ -56,6 +56,19 @@ pub(crate) fn format_duration(d: Duration) -> String {
     }
 }
 
+/// A large count in the shortest readable form: 131072 is `131k`, 1250000 is
+/// `1.2M`. Used for context sizes and token totals, where the last digits are
+/// noise.
+pub(crate) fn human_count(count: u64) -> String {
+    if count >= 1_000_000 {
+        return format!("{:.1}M", count as f64 / 1_000_000.0).replace(".0M", "M");
+    }
+    if count >= 1000 {
+        return format!("{}k", count / 1000);
+    }
+    count.to_string()
+}
+
 pub(crate) fn first_chars(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }

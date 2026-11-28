@@ -1,6 +1,7 @@
 //! Drawing the terminal UI.
 
 pub(crate) mod body;
+pub(crate) mod header;
 pub(crate) mod tab_bar;
 pub(crate) mod timeline;
 
@@ -18,7 +19,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 
 /// The keymap shown by the `?` panel; one wrap-friendly line.
-const HELP_TEXT: &str = " ←/→ chat · n next running · ↑/↓ scroll · PgUp/PgDn page · Home top · End follow · wheel body or timeline · click a tab or timeline row · x close · X clean finished · m merge into left · g group · u ungroup · t requests on/off · d dump · a auto-clean · r rename · R ai-name · ? help · q quit ";
+const HELP_TEXT: &str = " ←/→ chat · n next running · ↑/↓ scroll · PgUp/PgDn page · Home top · End follow · wheel body or timeline · click a tab or timeline row · x close · X clean finished · m merge into left · g group · u ungroup · t requests on/off · s llama.cpp slots on/off · d dump · a auto-clean · r rename · R ai-name · ? help · q quit ";
 
 const DIM: Style = Style::new().fg(Color::DarkGray);
 
@@ -50,16 +51,25 @@ const BORDER_CELLS: u16 = 2;
 const TAB_LABEL_MAX_CHARS: usize = 22;
 
 pub(crate) fn draw(frame: &mut ratatui::Frame, app: &mut App) {
-    // The keymap panel takes the bottom three rows while it is open; the
-    // status message has the whole row otherwise.
+    // The header is the metrics row: the token rate of every session at once,
+    // and one row per loaded llama.cpp model while the plugin is shown (`s`
+    // toggles those rows). It is built before the split because it reserves the
+    // rows it takes.
+    let areas_width = frame.area().width;
+    let header_lines = header::lines(app, areas_width as usize);
+    // The keymap panel takes as many bottom rows as the wrapped help text
+    // needs; the status message has the single row otherwise.
+    let help = if app.help { help_rows(areas_width) } else { 1 };
     let areas = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
+            Constraint::Length(header_lines.len() as u16),
             Constraint::Length(3),
             Constraint::Min(1),
-            Constraint::Length(if app.help { 3 } else { 1 }),
+            Constraint::Length(help),
         ])
         .split(frame.area());
+    frame.render_widget(Paragraph::new(Text::from(header_lines)), areas[0]);
     let (tab_line, tab_hits) = {
         let items: Vec<(String, Style)> = app
             .chats
@@ -71,7 +81,11 @@ pub(crate) fn draw(frame: &mut ratatui::Frame, app: &mut App) {
                 let label = c.name.clone().unwrap_or_else(|| c.id().to_owned());
                 let prefix = if c.parent.is_some() { "↳ " } else { "" };
                 (
-                    format!(" {prefix}{} {} ", middle_elide(&label, TAB_LABEL_MAX_CHARS), marker),
+                    format!(
+                        " {prefix}{} {} ",
+                        middle_elide(&label, TAB_LABEL_MAX_CHARS),
+                        marker
+                    ),
                     Style::default().fg(c.state_color()),
                 )
             })
@@ -79,40 +93,39 @@ pub(crate) fn draw(frame: &mut ratatui::Frame, app: &mut App) {
         build_tab_line(
             &items,
             app.selected,
-            areas[0].width.saturating_sub(BORDER_CELLS) as usize,
+            areas[1].width.saturating_sub(BORDER_CELLS) as usize,
         )
     };
-    app.tab_area = areas[0];
+    app.tab_area = areas[1];
     app.tab_hits = tab_hits
         .into_iter()
         .map(|(start, end, index)| {
             // The line renders inside the block border.
-            (start as u16 + areas[0].x + 1, end as u16 + areas[0].x + 1, index)
+            (
+                start as u16 + areas[1].x + 1,
+                end as u16 + areas[1].x + 1,
+                index,
+            )
         })
         .collect();
-    let running = app.chats.iter().filter(|c| c.is_running()).count();
-    let title = if running > 0 {
-        format!(" llama.cpp conversations · {running} running ")
-    } else {
-        " llama.cpp conversations ".to_string()
-    };
+    // The running count lives in the header, above this bar.
     frame.render_widget(
-        Paragraph::new(tab_line).block(Block::bordered().title(title)),
-        areas[0],
+        Paragraph::new(tab_line).block(Block::bordered().title(" llama.cpp conversations ")),
+        areas[1],
     );
-    let timeline_width = (areas[1].width / 3).clamp(24, 36);
+    let timeline_width = (areas[2].width / 3).clamp(24, 36);
     let content = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Length(timeline_width), Constraint::Min(1)])
-        .split(areas[1]);
+        .split(areas[2]);
     render_chat_panes(frame, app, &content);
-    let status = Paragraph::new(status_bar(app, areas[2].width));
+    let status = Paragraph::new(status_bar(app, areas[3].width));
     let status = if app.help {
         status.wrap(Wrap { trim: false })
     } else {
         status
     };
-    frame.render_widget(status, areas[2]);
+    frame.render_widget(status, areas[3]);
 }
 
 /// Render the timeline/stats/body panes for the selected chat, and record the
@@ -160,7 +173,9 @@ fn render_chat_panes(frame: &mut ratatui::Frame, app: &mut App, content: &[Rect]
         // moves it until the next snap.
         let tl_visible = content[0].height.saturating_sub(BORDER_CELLS) as usize;
         let tl_max = segment_rows.len().saturating_sub(tl_visible) as u16;
-        if c.follow && let Some(row) = active {
+        if c.follow
+            && let Some(row) = active
+        {
             c.timeline_scroll = keep_row_visible(row, tl_visible, tl_max);
         }
         c.timeline_scroll = c.timeline_scroll.min(tl_max);
@@ -205,13 +220,11 @@ fn render_chat_panes(frame: &mut ratatui::Frame, app: &mut App, content: &[Rect]
         app.timeline_segments.clear();
         app.body_anchors.clear();
         frame.render_widget(
-            Paragraph::new("(no chat)")
-                .block(Block::bordered().title(" timeline ")),
+            Paragraph::new("(no chat)").block(Block::bordered().title(" timeline ")),
             content[0],
         );
         frame.render_widget(
-            Paragraph::new("No conversations captured yet.")
-                .block(Block::bordered()),
+            Paragraph::new("No conversations captured yet.").block(Block::bordered()),
             content[1],
         );
     }
@@ -221,6 +234,27 @@ fn render_chat_panes(frame: &mut ratatui::Frame, app: &mut App, content: &[Rect]
 /// is open, the status message otherwise. The message gets the whole row when
 /// the help is closed, so long paths and ids are not truncated on narrow
 /// terminals; the keymap lives in the `?` panel.
+/// Rows the keymap panel needs at this width. The help text is one long line
+/// that wraps, so a narrow terminal needs more rows for it. Six at most: below
+/// that the tail of the keymap is clipped rather than squeezing the body away.
+fn help_rows(width: u16) -> u16 {
+    let width = usize::from(width.max(20));
+    let mut rows = 1usize;
+    let mut used = 0usize;
+    for word in HELP_TEXT.split(' ') {
+        let word = word.chars().count();
+        // A word starts a new row when it no longer fits behind a space.
+        let gap = usize::from(used > 0);
+        if used > 0 && used + gap + word > width {
+            rows += 1;
+            used = word;
+        } else {
+            used += gap + word;
+        }
+    }
+    u16::try_from(rows.min(6)).unwrap_or(6).max(2)
+}
+
 pub(crate) fn status_bar(app: &App, width: u16) -> Text<'static> {
     if let Some(buf) = app.rename.as_ref() {
         return Text::from(Line::from(vec![
@@ -239,8 +273,7 @@ pub(crate) fn status_bar(app: &App, width: u16) -> Text<'static> {
     }
     let hint = " ? keys";
     let status = format!(" {}", app.status);
-    let pad = width
-        .saturating_sub((status.chars().count() + hint.chars().count()) as u16);
+    let pad = width.saturating_sub((status.chars().count() + hint.chars().count()) as u16);
     let mut line = vec![Span::raw(status)];
     if pad > 0 {
         line.push(Span::raw(" ".repeat(pad as usize)));

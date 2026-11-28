@@ -4,8 +4,8 @@ use crate::app::App;
 use crate::namer::{NameResult, name_prompt, run_namer};
 use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Position;
-use std::{env, thread};
 use std::sync::mpsc;
+use std::{env, thread};
 
 /// Handle one terminal event. Returns false when the app should quit.
 /// Rows the body moves per mouse-wheel notch.
@@ -107,7 +107,11 @@ fn start_ai_naming(app: &mut App, name_tx: &mpsc::Sender<NameResult>) {
 }
 
 /// Returns false when the user quits.
-pub(crate) fn handle_event(app: &mut App, event: Event, name_tx: &mpsc::Sender<NameResult>) -> bool {
+pub(crate) fn handle_event(
+    app: &mut App,
+    event: Event,
+    name_tx: &mpsc::Sender<NameResult>,
+) -> bool {
     let code = match event {
         Event::Mouse(mouse) => {
             handle_mouse(app, mouse);
@@ -163,6 +167,16 @@ pub(crate) fn handle_event(app: &mut App, event: Event, name_tx: &mpsc::Sender<N
         KeyCode::Char('?') => app.help = !app.help,
         KeyCode::Char('n') => app.next_running(),
         KeyCode::Char('t') => app.toggle_requests(),
+        // The header's llama.cpp rows: which model sits on which server, and
+        // how many of its slots are busy.
+        KeyCode::Char('s') => {
+            app.llamacpp.show = !app.llamacpp.show;
+            app.status = if app.llamacpp.show {
+                "llama.cpp slot rows on".into()
+            } else {
+                "llama.cpp slot rows off".into()
+            }
+        }
         KeyCode::Char('x') => app.close(),
         KeyCode::Char('X') => app.clean_done(),
         KeyCode::Char('m') => app.merge_prev(),

@@ -93,8 +93,9 @@ scroll, `Home`/`PgUp`/`PgDn` jump to the top or page the body, `End` resumes
 following, `x` closes and forgets a chat, `X` closes every finished chat at
 once, `m` merges the selected chat into the previous one as a continuation,
 `g` marks the selected tab as a group parent (press it again on the child to
-attach it), `u` ungroups it, `t` hides or shows the request sections, `d`
-writes `~/chat-id-{id}.log`, `a` cycles the auto-clean rule, `r` renames the
+attach it), `u` ungroups it, `t` hides or shows the request sections, `s` shows
+or hides the llama.cpp slot rows under the header, `d` writes
+`~/chat-id-{id}.log`, `a` cycles the auto-clean rule, `r` renames the
 current chat (`Enter` saves, `Esc` cancels, blank clears), `R` asks a local
 model for a short name, `?` toggles the full keymap, and `q` quits. The
 bottom line shows the status message; the keymap is one `?` press away.
@@ -128,6 +129,34 @@ the selected one and shows a `+N` count on either side for the hidden tabs.
 
 New chats never steal the selection; they are appended and shown in the tab
 bar, and the status line records their captured ID.
+
+## The header
+
+The top row reports throughput for all sessions at once: estimated output tokens
+per second over the last 10 seconds, a graph of that rate, the running and total
+session counts, the llama.cpp slot summary when a server has answered, and the
+total tokens counted since start. Token counts use the same estimate as the
+timeline (four characters per token), so the rate compares sessions rather than
+bills them. Output that leaves the window drops out, and closing a chat cannot
+push the rate down.
+
+Under it, one row per loaded llama.cpp model; `s` hides those rows when the
+terminal is short. A row shows the endpoint, the model, a bar of busy slots,
+`busy/total`, the per-slot context, a graph of the last 45 slot samples, and the
+token rate of the sessions that use that endpoint. A server that stops answering
+keeps its rows and marks the age of the last answer, because a loaded model does
+not unload just because one request was lost. A model a server lists without a
+slot view says `no slot data` rather than a false `0/0`.
+
+The plugin learns what to ask from the sessions themselves: it takes the
+endpoint each session talks to and asks `/props`, `/v1/models` (older servers:
+`/models`) and `/slots`. It asks only loopback and private addresses, unless the
+captured traffic already proved an endpoint is llama.cpp, and it uses only those
+read-only control paths — nothing is posted. A server that answers as something
+else is named as such and not asked again. A router needs the model name on
+`/slots` and a single-model server does not, so the plugin tries the router form
+first and falls back. Polls run every 2 seconds on their own thread, so a slow
+server cannot stall the UI, and at most 8 endpoints are asked per round.
 
 Auto-clean (key `a`) closes a chat as soon as it finishes with a matching
 reason. It cycles: off → tool_calls → stop → length → content_filter → off. The

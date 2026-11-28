@@ -19,6 +19,9 @@ pub(crate) struct Chat {
     pub(crate) model: String,
     pub(crate) backend: Option<String>,
     pub(crate) flow: String,
+    /// `address:port` of the LLM server this chat talks to, learned from the
+    /// packets. The llama.cpp plugin asks that endpoint for its slots.
+    pub(crate) server: Option<String>,
     /// Explicit thread identity declared by the client (session header or
     /// body field), when it sent one. Authoritative over content heuristics.
     pub(crate) thread: Option<String>,
@@ -50,6 +53,7 @@ impl Chat {
         request: Option<Value>,
         model: String,
         flow: String,
+        server: Option<String>,
         thread: Option<String>,
         client: Option<String>,
     ) -> Self {
@@ -58,6 +62,7 @@ impl Chat {
             model,
             backend: None,
             flow,
+            server,
             thread,
             client,
             parent: None,
@@ -105,6 +110,16 @@ impl Chat {
     }
     pub(crate) fn chunks(&self) -> usize {
         self.turns.iter().map(|t| t.chunks).sum()
+    }
+    /// Estimated output tokens of this chat, at the same four characters per
+    /// token as the timeline. Monotonic while the chat is open, so the
+    /// throughput meter can difference it between frames.
+    pub(crate) fn out_tokens(&self) -> u64 {
+        self.turns
+            .iter()
+            .flat_map(|t| t.segments.iter())
+            .map(|s| s.tokens() as u64)
+            .sum()
     }
     pub(crate) fn tool_calls(&self) -> impl Iterator<Item = &ToolCall> {
         self.turns.iter().flat_map(|t| t.tool_calls.iter())

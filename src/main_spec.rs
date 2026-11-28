@@ -3,7 +3,13 @@ use crate::capture::{requested_interfaces, resolve_binary};
 use crate::chat::Chat;
 use crate::chat::turn::SegKind;
 use crate::flow::CapturedRequest;
-use crate::text::{first_chars, format_duration, last_chars, middle_elide};
+use crate::llamacpp::{
+    Info, LlamaCpp, NOT_LLAMACPP, Report, SlotModel, base_url, is_llamacpp, is_local, json_value,
+    parse_models, parse_slots, probe, response_body, slot_bar, sparkline, split_host_port,
+    url_encode,
+};
+use crate::rate::{Meter, format_rate};
+use crate::text::{first_chars, format_duration, human_count, last_chars, middle_elide};
 use crate::transcript::{render_chat, stats_text, tool_calls_text};
 use crate::ui::TOOL_ORANGE;
 use crate::ui::body::{render_body, segment_anchor_rows};
@@ -1442,4 +1448,676 @@ fn status_line_shows_the_message_and_a_keys_hint() {
     let help = status_bar(&app, 100).to_string();
     assert!(help.contains("q quit"), "the help panel lists the keys: {help}");
     assert!(!help.contains("captured abc"), "the help replaces the message");
+}
+
+// -------------------------------------------------- throughput (rate.rs)
+
+fn secs(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+#[test]
+fn meter_averages_its_output_over_the_window() {
+    let t0 = Instant::now();
+    let mut meter = Meter::new(secs(10));
+    meter.sample(0, t0);
+    meter.sample(100, t0 + secs(2));
+    // 100 tokens over the 2 seconds that have passed.
+    assert!((meter.rate(t0 + secs(2)) - 50.0).abs() < 0.01);
+    assert_eq!(meter.seen(), 100);
+    meter.sample(100, t0 + secs(20));
+    // The burst is out of the window now, so the rate reads the recent silence.
+    assert!(meter.rate(t0 + secs(20)).abs() < 0.01);
+}
+
+#[test]
+fn a_chat_closing_does_not_push_the_rate_negative() {
+    let t0 = Instant::now();
+    let mut meter = Meter::new(secs(10));
+    meter.sample(400, t0);
+    meter.sample(500, t0 + secs(1));
+    // The chat with 400 tokens was closed: the total fell, and that output was
+    // already counted while the chat was open.
+    meter.sample(100, t0 + secs(2));
+    assert_eq!(meter.seen(), 100, "only growth counts, never a fall");
+    assert!(meter.rate(t0 + secs(2)) > 0.0);
+}
+
+#[test]
+fn meter_history_splits_the_window_into_buckets() {
+    let t0 = Instant::now();
+    let mut meter = Meter::new(secs(10));
+    meter.sample(0, t0);
+    meter.sample(100, t0 + secs(10));
+    let history = meter.history(5, t0 + secs(10));
+    assert_eq!(history.len(), 5);
+    assert_eq!(history[4], 10.0, "the newest bucket holds the output");
+    assert_eq!(history[0], 0.0, "a quiet bucket reads as zero");
+}
+
+#[test]
+fn formats_token_rates_with_one_decimal_below_a_hundred() {
+    assert_eq!(format_rate(0.0), "0.0 tok/s");
+    assert_eq!(format_rate(41.73), "41.7 tok/s");
+    assert_eq!(format_rate(123.4), "123 tok/s");
+}
+
+#[test]
+fn writes_large_counts_in_a_short_form() {
+    assert_eq!(human_count(4), "4");
+    assert_eq!(human_count(131_072), "131k");
+    assert_eq!(human_count(1_250_000), "1.2M");
+    assert_eq!(human_count(2_000_000), "2M");
+}
+
+// ------------------------------------------------ llama.cpp plugin
+
+fn report(endpoint: &str, outcome: Result<Info, String>) -> Report {
+    Report {
+        endpoint: endpoint.to_owned(),
+        outcome,
+    }
+}
+
+fn chat_on(endpoint: Option<&str>) -> Chat {
+    Chat::new(
+        "chat".into(),
+        None,
+        String::new(),
+        "flow".into(),
+        endpoint.map(str::to_owned),
+        None,
+        None,
+    )
+}
+
+fn loaded(name: &str, busy: usize, total: usize) -> SlotModel {
+    SlotModel {
+        name: name.into(),
+        loaded: true,
+        busy,
+        total,
+        ctx: Some(131_072),
+    }
+}
+
+#[test]
+fn turns_a_captured_endpoint_into_a_server_url() {
+    assert_eq!(
+        base_url("127.0.0.1:7080").as_deref(),
+        Some("http://127.0.0.1:7080")
+    );
+    assert_eq!(base_url("[::1]:7080").as_deref(), Some("http://[::1]:7080"));
+    assert_eq!(base_url("127.0.0.1"), None, "no port to ask");
+    assert_eq!(split_host_port("[fe80::1]:40317"), Some(("fe80::1", 40317)));
+}
+
+#[test]
+fn asks_only_its_own_machine_and_lan() {
+    assert!(is_local("127.0.0.1:7080"));
+    assert!(is_local("[::1]:8080"));
+    assert!(is_local("192.168.1.5:8080"));
+    assert!(is_local("10.0.0.62:8080"));
+    assert!(!is_local("140.82.113.3:443"), "someone else's server");
+    assert!(!is_local("api.openai.com:443"), "a name is not an address");
+}
+
+#[test]
+fn url_encodes_model_names() {
+    assert_eq!(url_encode("Qwen3.8-Flash-Next"), "Qwen3.8-Flash-Next");
+    assert_eq!(url_encode("ggml-org/model:q8"), "ggml-org%2Fmodel%3Aq8");
+    assert_eq!(url_encode("two words"), "two%20words");
+}
+
+#[test]
+fn reads_an_http_body_and_undoes_chunked_framing() {
+    let plain = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"a\":1}";
+    assert_eq!(response_body(plain).as_deref(), Some(&b"{\"a\":1}"[..]));
+    let chunked =
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n7\r\n{\"a\":1}\r\n0\r\n\r\n";
+    assert_eq!(response_body(chunked).as_deref(), Some(&b"{\"a\":1}"[..]));
+    let two_chunks =
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\naaa\r\n4\r\nbbbb\r\n0\r\n\r\n";
+    assert_eq!(response_body(two_chunks).as_deref(), Some(&b"aaabbbb"[..]));
+    assert_eq!(
+        response_body(b"HTTP/1.1 400 Bad Request\r\n\r\nnope"),
+        None,
+        "a refused request is not an answer"
+    );
+    assert_eq!(response_body(b"not http"), None);
+}
+
+#[test]
+fn json_reads_the_first_value_and_ignores_the_tail() {
+    assert_eq!(json_value("{\"a\":1}"), Some(json!({"a": 1})));
+    assert_eq!(json_value("{\"a\":1} trailing"), Some(json!({"a": 1})));
+    assert_eq!(json_value("[1,2] and more"), Some(json!([1, 2])));
+    assert_eq!(
+        json_value("cut mid {\"a\":1"),
+        None,
+        "a half value is not an answer"
+    );
+    assert_eq!(json_value("no json"), None);
+}
+
+#[test]
+fn json_reads_a_value_inside_a_string_without_ending_early() {
+    assert_eq!(
+        json_value("{\"template\":\"a } brace { inside\"}"),
+        Some(json!({"template": "a } brace { inside"}))
+    );
+    assert_eq!(
+        json_value("{\"q\":\"say \\\"}\\\"\"}"),
+        Some(json!({"q": "say \"}\""}))
+    );
+}
+
+#[test]
+fn counts_busy_slots_the_way_servers_report_them() {
+    let modern = json!([
+        {"id": 0, "is_processing": true, "n_ctx": 131072},
+        {"id": 1, "is_processing": false, "n_ctx": 131072}
+    ]);
+    let use_ = parse_slots(&modern).unwrap();
+    assert_eq!((use_.busy, use_.total, use_.ctx), (1, 2, Some(131_072)));
+    let older = json!([
+        {"id": 0, "state": "processing"},
+        {"id": 1, "state": "idle"}
+    ]);
+    assert_eq!(parse_slots(&older).unwrap().busy, 1);
+    assert_eq!(parse_slots(&older).unwrap().total, 2);
+    assert!(
+        parse_slots(&json!({"error": {"code": 400}})).is_none(),
+        "a router without a model argument is not a slot list"
+    );
+}
+
+#[test]
+fn reads_model_lists_from_a_router_and_from_a_plain_server() {
+    let router = json!({"object": "list", "data": [
+        {"id": "Qwen3.8-Flash-Next", "status": {"value": "loaded"}},
+        {"id": "glm-4.7-flash", "status": {"value": "unloaded"}}
+    ]});
+    let listed = parse_models(&router);
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].name, "Qwen3.8-Flash-Next");
+    assert_eq!(listed[0].loaded, Some(true));
+    assert_eq!(listed[1].loaded, Some(false));
+    let plain =
+        json!({"models": [{"name": "tiny"}], "data": [{"id": "tiny", "owned_by": "llamacpp"}]});
+    let plain = parse_models(&plain);
+    assert_eq!(plain[0].name, "tiny");
+    assert_eq!(
+        plain[0].loaded, None,
+        "no status means the server does not say"
+    );
+}
+
+#[test]
+fn tells_llama_cpp_servers_from_other_apis() {
+    assert!(is_llamacpp(Some(&json!({"total_slots": 4})), None));
+    assert!(is_llamacpp(Some(&json!({"role": "router"})), None));
+    assert!(is_llamacpp(
+        None,
+        Some(&json!({"data": [{"id": "m", "owned_by": "llamacpp"}]}))
+    ));
+    assert!(is_llamacpp(
+        None,
+        Some(&json!({"data": [{"id": "m", "status": {"value": "loaded"}}]}))
+    ));
+    assert!(
+        !is_llamacpp(
+            Some(&json!({"openai": "api"})),
+            Some(&json!({"data": [{"id": "gpt-4", "object": "model"}]}))
+        ),
+        "an OpenAI-shaped server is not ours to ask"
+    );
+    assert!(!is_llamacpp(None, None));
+}
+
+#[test]
+fn candidates_are_the_session_endpoints_worth_asking() {
+    let chats = vec![
+        chat_on(Some("127.0.0.1:7080")),
+        chat_on(Some("127.0.0.1:7080")),
+        chat_on(Some("140.82.113.3:443")),
+        chat_on(None),
+        chat_on(Some("192.168.1.20:8080")),
+    ];
+    let plugin = LlamaCpp::default();
+    assert_eq!(
+        plugin.candidates(&chats),
+        vec![
+            "127.0.0.1:7080".to_string(),
+            "192.168.1.20:8080".to_string()
+        ],
+        "once per endpoint, and no public host is asked"
+    );
+}
+
+#[test]
+fn a_proven_llama_cpp_endpoint_is_asked_even_when_far_away() {
+    let mut chat = chat_on(Some("203.0.113.9:8080"));
+    chat.backend = Some("llama.cpp".into());
+    let plugin = LlamaCpp::default();
+    assert_eq!(
+        plugin.candidates(&[chat]),
+        vec!["203.0.113.9:8080".to_string()]
+    );
+}
+
+#[test]
+fn a_server_that_denies_being_llama_cpp_is_not_asked_again() {
+    let mut plugin = LlamaCpp::default();
+    plugin.merge(report("127.0.0.1:9999", Err(NOT_LLAMACPP.into())));
+    assert!(
+        plugin
+            .candidates(&[chat_on(Some("127.0.0.1:9999"))])
+            .is_empty()
+    );
+    assert_eq!(plugin.slots(), None);
+}
+
+#[test]
+fn merge_counts_the_slots_of_the_loaded_models() {
+    let mut plugin = LlamaCpp::default();
+    plugin.merge(report(
+        "127.0.0.1:7070",
+        Ok(Info {
+            models: vec![
+                loaded("Qwen3.8-Flash-Next", 2, 4),
+                SlotModel {
+                    name: "glm-4.7-flash".into(),
+                    loaded: false,
+                    busy: 0,
+                    total: 0,
+                    ctx: None,
+                },
+            ],
+            note: Some("router".into()),
+        }),
+    ));
+    assert_eq!(
+        plugin.slots(),
+        Some((2, 4)),
+        "an unloaded model has no slots"
+    );
+    assert_eq!(plugin.servers(), 1);
+    let rows = plugin.rows(&mut |_| 12.5);
+    assert_eq!(rows.len(), 1, "one row per loaded model");
+    let row = rows[0].to_string();
+    assert!(row.contains("Qwen3.8-Flash-Next"), "{row}");
+    assert!(row.contains("2/4"), "{row}");
+    assert!(row.contains("131k"), "{row}");
+    assert!(row.contains("12.5 tok/s"), "{row}");
+    assert!(row.contains("▰▰▱▱"), "{row}");
+}
+
+#[test]
+fn a_model_without_a_slot_view_says_so_instead_of_0_of_0() {
+    let unknown = |name: &str| SlotModel {
+        name: name.into(),
+        loaded: true,
+        busy: 0,
+        total: 0,
+        ctx: None,
+    };
+    let mut plugin = LlamaCpp::default();
+    plugin.merge(report(
+        "127.0.0.1:7080",
+        Ok(Info {
+            models: vec![loaded("Qwen3.8-Flash-Next", 1, 4), unknown("auto")],
+            note: Some("router".into()),
+        }),
+    ));
+    let rows = plugin.rows(&mut |_| 0.0);
+    let quiet = rows[1].to_string();
+    assert!(quiet.contains("no slot data"), "{quiet}");
+    assert!(!quiet.contains("0/0"), "{quiet}");
+    assert_eq!(
+        plugin.slots(),
+        Some((1, 4)),
+        "a model with no slot view adds no false zero"
+    );
+}
+
+#[test]
+fn a_server_that_goes_quiet_keeps_its_rows_and_says_the_answer_is_old() {
+    let mut plugin = LlamaCpp::default();
+    plugin.merge(report(
+        "127.0.0.1:7070",
+        Ok(Info {
+            models: vec![loaded("Qwen3.8-Flash-Next", 1, 2)],
+            note: None,
+        }),
+    ));
+    plugin.merge(report(
+        "127.0.0.1:7070",
+        Err("127.0.0.1:7070: connection refused".into()),
+    ));
+    assert_eq!(plugin.slots(), Some((1, 2)), "still shown, marked old");
+    let rows = plugin.rows(&mut |_| 0.0);
+    let text: Vec<String> = rows.iter().map(|row| row.to_string()).collect();
+    assert!(
+        text.iter().any(|row| row.contains("last answer")),
+        "{text:?}"
+    );
+    assert!(text.iter().any(|row| row.contains("1/2")), "{text:?}");
+}
+
+#[test]
+fn a_server_that_lists_no_models_shows_what_props_calls_it() {
+    let mut plugin = LlamaCpp::default();
+    plugin.merge(report(
+        "127.0.0.1:40317",
+        Ok(Info {
+            models: vec![SlotModel {
+                name: "Qwen3.8-Flash-Next".into(),
+                loaded: true,
+                busy: 0,
+                total: 4,
+                ctx: None,
+            }],
+            note: None,
+        }),
+    ));
+    assert_eq!(plugin.slots(), Some((0, 4)));
+    let rows = plugin.rows(&mut |_| 0.0);
+    let row = rows[0].to_string();
+    assert!(row.contains("▱▱▱▱"), "{row}");
+}
+
+#[test]
+fn many_models_collapse_into_one_row() {
+    let mut plugin = LlamaCpp::default();
+    plugin.merge(report(
+        "127.0.0.1:7070",
+        Ok(Info {
+            models: (0..6)
+                .map(|i| SlotModel {
+                    name: format!("model-{i}"),
+                    loaded: true,
+                    busy: 0,
+                    total: 1,
+                    ctx: None,
+                })
+                .collect(),
+            note: None,
+        }),
+    ));
+    let rows = plugin.rows(&mut |_| 0.0);
+    assert_eq!(rows.len(), 5, "four models and the count of the rest");
+    let rest = rows[4].to_string();
+    assert!(rest.contains("+2 more"), "{rest}");
+}
+
+#[test]
+fn graphs_scale_to_their_largest_sample() {
+    assert_eq!(sparkline(&[], 3), "▁▁▁");
+    assert_eq!(sparkline(&[0.0, 4.0], 4), "▁▁▁█");
+    assert_eq!(sparkline(&[4.0, 0.0], 2), "█▁");
+    assert_eq!(
+        sparkline(&[1.0, 2.0, 3.0, 4.0], 3),
+        "▅▆█",
+        "the newest cells win"
+    );
+}
+
+#[test]
+fn a_slot_bar_draws_one_cell_per_slot() {
+    assert_eq!(slot_bar(2, 4), "▰▰▱▱");
+    assert_eq!(slot_bar(0, 2), "▱▱");
+    assert_eq!(slot_bar(4, 4), "▰▰▰▰");
+    assert_eq!(
+        slot_bar(20, 20),
+        "▰".repeat(12),
+        "the bar caps, the numbers do not"
+    );
+}
+
+// --------------------------------------------------------- the top header
+
+#[test]
+fn the_header_shows_the_total_rate_then_the_plugin_rows() {
+    let mut app = App::new();
+    app.sample_rates(Instant::now());
+    let lines = crate::ui::header::lines(&app, 80);
+    assert_eq!(lines.len(), 1, "nothing polled yet: only the rate row");
+    let rate_row = lines[0].to_string();
+    assert!(rate_row.contains("0.0 tok/s"), "{rate_row}");
+    assert!(rate_row.contains("idle"), "{rate_row}");
+    assert!(rate_row.contains("0 sessions"), "{rate_row}");
+
+    app.llamacpp.merge(report(
+        "127.0.0.1:7070",
+        Ok(Info {
+            models: vec![loaded("Qwen3.8-Flash-Next", 1, 2)],
+            note: None,
+        }),
+    ));
+    let lines = crate::ui::header::lines(&app, 80);
+    assert_eq!(lines.len(), 2, "one row per loaded model");
+    let summary = lines[0].to_string();
+    assert!(summary.contains("llama.cpp"), "{summary}");
+    assert!(summary.contains("1/2 slots"), "{summary}");
+    let model_row = lines[1].to_string();
+    assert!(model_row.contains("Qwen3.8-Flash-Next"), "{model_row}");
+
+    app.llamacpp.show = false;
+    assert_eq!(
+        crate::ui::header::lines(&app, 80).len(),
+        1,
+        "s hides the plugin rows"
+    );
+}
+
+#[test]
+fn header_rows_never_wider_than_the_terminal() {
+    let mut app = App::new();
+    app.llamacpp.merge(report(
+        "127.0.0.1:7070",
+        Ok(Info {
+            models: vec![loaded(
+                "unsloth/Qwen3.8-Flash-Next-Reasoning-GGUF-Q6_K-Llama.cpp",
+                1,
+                2,
+            )],
+            note: None,
+        }),
+    ));
+    for width in [4usize, 12, 20, 40, 80] {
+        for line in crate::ui::header::lines(&app, width) {
+            assert!(
+                line.width() <= width,
+                "width {width}: {} is {}",
+                line,
+                line.width()
+            );
+        }
+    }
+}
+
+/// The address the two live checks ask. Override it to point at any llama.cpp
+/// server: `LLAMA_PROBE=127.0.0.1:40317 cargo test -- --ignored`.
+fn probed_endpoint() -> String {
+    std::env::var("LLAMA_PROBE").unwrap_or_else(|_| "127.0.0.1:7070".into())
+}
+
+/// Live check against a llama.cpp server. Run it with `cargo test -- --ignored`
+/// while a server is up: it is the only test that reads a real `/props`,
+/// `/v1/models` and `/slots` answer, including the `?model=` form a router
+/// needs and the plain form a single-model server needs.
+#[test]
+#[ignore = "needs a llama.cpp server on the probed address"]
+fn asks_a_live_llama_cpp_server_for_its_slots() {
+    let endpoint = probed_endpoint();
+    let report = probe(&endpoint);
+    let info = match report.outcome {
+        Ok(info) => info,
+        Err(err) => panic!("{endpoint} did not answer as llama.cpp: {err}"),
+    };
+    println!("{endpoint} note: {:?}", info.note);
+    for model in &info.models {
+        println!(
+            "  {} {}/{} busy, ctx {:?}",
+            model.name, model.busy, model.total, model.ctx
+        );
+    }
+    assert!(!info.models.is_empty(), "{endpoint} listed no model");
+    for model in &info.models {
+        assert!(
+            model.busy <= model.total,
+            "{} reports more busy than slots",
+            model.name
+        );
+    }
+}
+
+/// The other half of the live check: a server on the probed address that is
+/// not llama.cpp must be named as such and dropped from later polls. Start any
+/// other HTTP server there first.
+#[test]
+#[ignore = "needs a NON-llama.cpp HTTP server on the probed address"]
+fn leaves_a_server_that_is_not_llama_cpp_alone() {
+    let endpoint = probed_endpoint();
+    let mut plugin = LlamaCpp::default();
+    let outcome = probe(&endpoint).outcome;
+    let err = match outcome {
+        Err(err) => err,
+        Ok(info) => panic!("{endpoint} answered as llama.cpp: {info:?}"),
+    };
+    println!("{endpoint}: {err}");
+    assert_eq!(err, NOT_LLAMACPP);
+    plugin.merge(Report {
+        endpoint: endpoint.clone(),
+        outcome: Err(err),
+    });
+    assert!(
+        plugin.candidates(&[chat_on(Some(&endpoint))]).is_empty(),
+        "{endpoint} is not llama.cpp, so it must not be asked again"
+    );
+}
+
+/// Draw the real layout and read the cells back, so the header is checked in
+/// place: above the tabs, pushing everything else down one row per model.
+#[test]
+fn draw_puts_the_header_above_the_tabs() {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let mut app = App::new();
+    app.response(
+        "f",
+        delta_response(
+            "c1",
+            json!({"content": "hello world, this is an answer"}),
+            None,
+        ),
+    );
+    app.sample_rates(Instant::now());
+    app.llamacpp.merge(report(
+        "127.0.0.1:7070",
+        Ok(Info {
+            models: vec![loaded("Qwen3.8-Flash-Next", 1, 4)],
+            note: None,
+        }),
+    ));
+    let (w, h) = (80u16, 12u16);
+    let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+    terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let rows: Vec<String> = (0..h)
+        .map(|y| {
+            (0..w)
+                .map(|x| buffer.cell((x, y)).unwrap().symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .collect();
+    println!("\n{}", rows.join("\n"));
+    assert!(
+        rows[0].contains("tok/s"),
+        "row 0 is the rate row: {}",
+        rows[0]
+    );
+    assert!(
+        rows[0].contains("1/2 slots") || rows[0].contains("llama.cpp"),
+        "the rate row also sums up the slots: {}",
+        rows[0]
+    );
+    assert!(
+        rows[1].contains("Qwen3.8-Flash-Next"),
+        "row 1 is the plugin's model row: {}",
+        rows[1]
+    );
+    assert!(
+        rows[2].contains("conversations"),
+        "row 2 is the top of the tab box: {}",
+        rows[2]
+    );
+    assert!(rows[3].contains("c1"), "row 3 lists the tabs: {}", rows[3]);
+    assert!(
+        rows[11].contains("? keys"),
+        "the status line stays on the last row: {}",
+        rows[11]
+    );
+
+    app.llamacpp.show = false;
+    terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let second = (0..w)
+        .map(|x| buffer.cell((x, 1)).unwrap().symbol())
+        .collect::<String>();
+    assert!(
+        !second.contains("Qwen3.8"),
+        "hiding the plugin gives the body that row back: {second}"
+    );
+    assert!(
+        second.contains("conversations"),
+        "the tab box moved up into row 1: {second}"
+    );
+}
+
+/// The keymap panel must show its last key, not clip it: the help text is one
+/// long line that wraps, and the panel reserves the rows the wrap needs.
+#[test]
+fn the_keymap_panel_grows_to_fit_the_help_text() {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    for width in [60u16, 80, 120] {
+        let mut app = App::new();
+        app.help = true;
+        let height = 24u16;
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let rows: Vec<String> = (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer.cell((x, y)).unwrap().symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect();
+        // The panel wraps, so compare on one line: a phrase may break across
+        // two rows.
+        let shown: String = rows
+            .join(" ")
+            .split_whitespace()
+            .collect::<Vec<&str>>()
+            .join(" ");
+        assert!(
+            shown.contains("q quit"),
+            "width {width}: the last key of the keymap is clipped\n{}",
+            rows.join("\n")
+        );
+        assert!(
+            shown.contains("s llama.cpp slots on/off"),
+            "width {width}: the new key is not listed\n{}",
+            rows.join("\n")
+        );
+    }
 }

@@ -4,7 +4,9 @@ mod chat;
 mod flow;
 mod input;
 mod json;
+mod llamacpp;
 mod namer;
+mod rate;
 mod subagent;
 mod text;
 mod transcript;
@@ -17,19 +19,20 @@ use crate::capture::{
     resolve_binary, start_capture,
 };
 use crate::input::handle_event;
+use crate::llamacpp::Report;
 use crate::namer::NameResult;
 use crate::ui::draw;
-use crossterm::{event, execute};
 use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
+use crossterm::{event, execute};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use std::{env, io};
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+use std::{env, io};
 
 const USAGE: &str = "Usage: sniff-llms [OPTIONS]\n\n  -i, --interface <name[,name…]>  Capture interface(s); repeatable and/or comma-separated.\n                                   Default: lo0 + the default-route interface on macOS/BSD,\n                                             \"any\" on Linux.\n      --no-elevate                 Do not run ngrep through sudo/pkexec.\n      --dry-run                    Print the resolved capture plan and exit.\n  -h, --help                       Show this help.\n\nPacket capture needs rights the average user does not have: sniff-llms asks\n`pkexec` (Linux desktops) or `sudo` for them once, before the terminal UI takes\nover the screen. On macOS the alternative is the ChmodBPF drop-in, which makes\n/dev/bpf* readable for a group and needs no password at all.\n";
 
@@ -77,6 +80,9 @@ fn print_capture_plan(interfaces: &[String], elevation: &Elevation, elevate: boo
 }
 /// How often the capture processes are checked for an early death.
 const REAP_INTERVAL: Duration = Duration::from_secs(2);
+/// How often the llama.cpp plugin is handed the endpoints to ask. The poller
+/// sleeps the same length between rounds, so this only paces the UI thread.
+const LLAMA_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// How long the loop waits for input before redrawing.
 const REDRAW_TICK: Duration = Duration::from_millis(33);
 
@@ -109,10 +115,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
     let mut app = App::new();
     let (name_tx, name_rx) = mpsc::channel::<NameResult>();
+    // The llama.cpp plugin polls on its own thread: a server that does not
+    // answer must not stall the redraw loop.
+    let (probe_tx, probe_rx) = mpsc::channel::<Vec<String>>();
+    let (report_tx, report_rx) = mpsc::channel::<Report>();
+    llamacpp::spawn(probe_rx, report_tx);
     let mut last_reap = Instant::now();
+    let mut last_probe = Instant::now();
     let result = loop {
         while let Ok(p) = rx.try_recv() {
             app.packet(p)
+        }
+        while let Ok(report) = report_rx.try_recv() {
+            app.llamacpp.merge(report);
+        }
+        // Feed the token-rate meters before drawing, so the header shows the
+        // throughput of the packets that just arrived.
+        app.sample_rates(Instant::now());
+        if last_probe.elapsed() >= LLAMA_POLL_INTERVAL {
+            last_probe = Instant::now();
+            let _ = probe_tx.send(app.llamacpp.candidates(&app.chats));
         }
         if last_reap.elapsed() >= REAP_INTERVAL {
             last_reap = Instant::now();

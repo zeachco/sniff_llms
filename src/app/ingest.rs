@@ -170,8 +170,12 @@ impl App {
             self.continuation(flow_key, request.as_ref(), thread.as_deref())
         };
         if let Some(index) = continued {
+            let server = self.flows.get(flow_key).and_then(|f| f.server.clone());
             let chat = &mut self.chats[index];
             chat.flow = flow_key.into();
+            if chat.server.is_none() {
+                chat.server = server;
+            }
             chat.last_activity = Instant::now();
             chat.turns.push(Turn::new(id.into(), request));
             self.status = format!("continued {} → {id}", chat.id());
@@ -182,7 +186,16 @@ impl App {
             .unwrap_or("unknown")
             .into();
         let parent = self.subagent_parent(request.as_ref());
-        let chat = Chat::new(id.into(), request, model, flow_key.into(), thread, client);
+        let server = self.flows.get(flow_key).and_then(|f| f.server.clone());
+        let chat = Chat::new(
+            id.into(),
+            request,
+            model,
+            flow_key.into(),
+            server,
+            thread,
+            client,
+        );
         self.place_chat(chat, parent)
     }
     /// Insert a new chat at the end of its parent's group, or as the last tab.

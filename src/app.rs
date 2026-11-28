@@ -7,8 +7,16 @@ mod threading;
 
 use crate::chat::Chat;
 use crate::flow::Flow;
+use crate::llamacpp::LlamaCpp;
+use crate::rate::Meter;
 use ratatui::layout::Rect;
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+/// How far back the header's token rate looks. Short enough that a stopped
+/// session stops moving the number, long enough that a stream of small chunks
+/// does not make it flicker.
+const RATE_WINDOW: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy)]
 pub(crate) enum AutoClean {
@@ -71,6 +79,13 @@ pub(crate) struct App {
     /// Flat segment index → display row at which the segment's text starts in
     /// the body panel (after wrapping).
     pub(crate) body_anchors: Vec<usize>,
+    /// Output tokens per second of every open chat, over `RATE_WINDOW`.
+    rate: Meter,
+    /// The same for each server endpoint the chats use.
+    server_rates: HashMap<String, Meter>,
+    /// The llama.cpp plugin: the servers the sessions talk to, and how many of
+    /// their slots are busy.
+    pub(crate) llamacpp: LlamaCpp,
 }
 
 impl App {
@@ -92,10 +107,55 @@ impl App {
             body_area: Rect::default(),
             timeline_segments: Vec::new(),
             body_anchors: Vec::new(),
+            rate: Meter::new(RATE_WINDOW),
+            server_rates: HashMap::new(),
+            llamacpp: LlamaCpp::default(),
         }
     }
     /// Index of the chat whose first turn has this id.
     fn index_of(&self, id: &str) -> Option<usize> {
         self.chats.iter().position(|c| c.id() == id)
+    }
+    /// Estimated output tokens of every open chat.
+    fn output_tokens(&self) -> u64 {
+        self.chats.iter().map(Chat::out_tokens).sum()
+    }
+    /// Feed the throughput meters. Once per frame, so the header shows the mean
+    /// over the window instead of the last frame's burst, and a chat that
+    /// closed cannot make the rate go negative.
+    pub(crate) fn sample_rates(&mut self, now: Instant) {
+        self.rate.sample(self.output_tokens(), now);
+        let mut by_server: HashMap<&str, u64> = HashMap::new();
+        for chat in &self.chats {
+            if let Some(endpoint) = chat.server.as_deref() {
+                *by_server.entry(endpoint).or_default() += chat.out_tokens();
+            }
+        }
+        for (endpoint, total) in by_server {
+            self.server_rates
+                .entry(endpoint.to_owned())
+                .or_insert_with(|| Meter::new(RATE_WINDOW))
+                .sample(total, now);
+        }
+    }
+    /// Tokens per second all the open sessions produce right now.
+    pub(crate) fn rate(&self) -> f64 {
+        self.rate.rate(Instant::now())
+    }
+    /// The same figure split into `cells` samples, oldest first: the header's
+    /// graph.
+    pub(crate) fn rate_history(&self, cells: usize) -> Vec<f64> {
+        self.rate.history(cells, Instant::now())
+    }
+    /// Tokens per second of the sessions that use one server endpoint.
+    pub(crate) fn server_rate(&self, endpoint: &str) -> f64 {
+        self.server_rates
+            .get(endpoint)
+            .map_or(0.0, |meter| meter.rate(Instant::now()))
+    }
+    /// Output tokens counted since the program started, including the chats
+    /// that have since been closed.
+    pub(crate) fn tokens_seen(&self) -> u64 {
+        self.rate.seen()
     }
 }

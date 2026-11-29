@@ -118,7 +118,7 @@ fn request_delta_text(previous: Option<&Value>, current: Option<&Value>) -> Stri
     else {
         return request_text(Some(current));
     };
-    let common = common_prefix_len(&new, &prev);
+    let common = common_prefix_len(new, prev);
     if common == 0 {
         return request_text(Some(current));
     }
@@ -136,7 +136,7 @@ fn request_message_count(turns: &[Turn], index: usize) -> Option<usize> {
         .and_then(|previous| {
             turns[previous].request.as_ref().and_then(request_messages)
         })
-        .map(|previous| common_prefix_len(&current, &previous))
+        .map(|previous| common_prefix_len(current, previous))
         .unwrap_or(0);
     Some(current.len() - common)
 }

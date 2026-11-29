@@ -253,7 +253,7 @@ fn help_rows(width: u16) -> u16 {
             used += gap + word;
         }
     }
-    let clamped = rows.min(HELP_MAX_ROWS).max(HELP_MIN_ROWS);
+    let clamped = rows.clamp(HELP_MIN_ROWS, HELP_MAX_ROWS);
     u16::try_from(clamped).unwrap_or(HELP_MAX_ROWS as u16)
 }
 

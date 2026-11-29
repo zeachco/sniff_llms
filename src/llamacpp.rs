@@ -164,7 +164,7 @@ fn read_to_end(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+pub(crate) fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
         .position(|window| window == needle)
@@ -738,7 +738,7 @@ fn push_sample(history: &mut HashMap<String, VecDeque<usize>>, key: &str, busy: 
     }
 }
 
-fn model_row(endpoint: &str, model: &SlotModel, history: &[f64], rate: f64) -> Line<'static> {
+pub(crate) fn model_row(endpoint: &str, model: &SlotModel, history: &[f64], rate: f64) -> Line<'static> {
     let mut spans = vec![
         Span::styled(format!("  {endpoint} "), DIM),
         Span::styled(middle_elide(&model.name, MODEL_NAME_MAX), Style::default()),

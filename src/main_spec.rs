@@ -4,9 +4,9 @@ use crate::chat::Chat;
 use crate::chat::turn::SegKind;
 use crate::flow::CapturedRequest;
 use crate::llamacpp::{
-    Info, LlamaCpp, NOT_LLAMACPP, Report, SlotModel, base_url, is_llamacpp, is_local, json_value,
-    parse_models, parse_slots, probe, response_body, slot_bar, sparkline, split_host_port,
-    url_encode,
+    Info, LlamaCpp, NOT_LLAMACPP, Report, SlotModel, base_url, find, is_llamacpp, is_local,
+    json_value, model_row, parse_models, parse_slots, probe, response_body, slot_bar, sparkline,
+    split_host_port, url_encode,
 };
 use crate::rate::{Meter, format_rate};
 use crate::style::TOOL_ORANGE;
@@ -1588,6 +1588,13 @@ fn reads_an_http_body_and_undoes_chunked_framing() {
 }
 
 #[test]
+fn find_reports_the_first_match_position() {
+    assert_eq!(find(b"\r\n\r\nbody", b"\r\n\r\n"), Some(0));
+    assert_eq!(find(b"ab\r\nab", b"\r\n"), Some(2));
+    assert_eq!(find(b"abc", b"abcd"), None, "a longer needle never fits");
+}
+
+#[test]
 fn json_reads_the_first_value_and_ignores_the_tail() {
     assert_eq!(json_value("{\"a\":1}"), Some(json!({"a": 1})));
     assert_eq!(json_value("{\"a\":1} trailing"), Some(json!({"a": 1})));
@@ -1872,6 +1879,57 @@ fn a_slot_bar_draws_one_cell_per_slot() {
         slot_bar(20, 20),
         "▰".repeat(12),
         "the bar caps, the numbers do not"
+    );
+}
+
+#[test]
+fn a_model_row_shows_slots_context_and_rate() {
+    let model = SlotModel {
+        name: "gemma4:e2b".into(),
+        loaded: true,
+        busy: 1,
+        total: 2,
+        ctx: Some(1_500),
+    };
+    let line = model_row("http://10.0.0.1:8080", &model, &[0.0, 2.0], 12.5);
+    assert_eq!(
+        line.to_string(),
+        "  http://10.0.0.1:8080 gemma4:e2b  ▰▱ 1/2 1k ctx  ".to_string()
+            + &"▁".repeat(11)
+            + "█ 12.5 tok/s"
+    );
+}
+
+#[test]
+fn a_model_row_without_slots_says_no_slot_data() {
+    let model = SlotModel {
+        name: "qwen3.8".into(),
+        loaded: false,
+        busy: 0,
+        total: 0,
+        ctx: None,
+    };
+    let line = model_row("http://127.0.0.1:7080", &model, &[], 0.0);
+    assert_eq!(
+        line.to_string(),
+        "  http://127.0.0.1:7080 qwen3.8  no slot data  ".to_string() + &"▁".repeat(12)
+    );
+}
+
+#[test]
+fn a_model_row_elides_names_longer_than_thirty_chars() {
+    let model = SlotModel {
+        name: "very-long-model-name-that-goes-on-and-on".into(),
+        loaded: true,
+        busy: 0,
+        total: 1,
+        ctx: None,
+    };
+    let line = model_row("http://127.0.0.1:7080", &model, &[], 0.0);
+    assert_eq!(
+        line.to_string(),
+        "  http://127.0.0.1:7080 very-long-mode...oes-on-and-on  ▱ 0/1  ".to_string()
+            + &"▁".repeat(12)
     );
 }
 

@@ -329,30 +329,46 @@ pub(crate) fn parse_slots(value: &Value) -> Option<SlotUse> {
 /// The two answers that identify llama.cpp: its own `/props` fields, and model
 /// entries it labels or annotates.
 pub(crate) fn is_llamacpp(props: Option<&Value>, models: Option<&Value>) -> bool {
-    if props.is_some_and(|props| {
-        [
-            "total_slots",
-            "build_info",
-            "role",
-            "model_alias",
-            "endpoint_slots",
-        ]
-        .iter()
-        .any(|key| props.get(*key).is_some())
-    }) {
+    if props_fingerprint(props) {
         return true;
     }
-    models
-        .and_then(|models| models.get("data").and_then(Value::as_array))
-        .is_some_and(|list| {
-            list.iter().any(|entry| {
-                str_field(entry, "owned_by").is_some_and(|owner| {
-                    owner.eq_ignore_ascii_case("llamacpp")
-                        || owner.eq_ignore_ascii_case("llama.cpp")
-                }) || entry.pointer("/status/value").is_some()
-                    || entry.get("memory").is_some()
-            })
-        })
+    models_fingerprint(models)
+}
+
+/// A `/props` answer with at least one field only llama.cpp sends.
+fn props_fingerprint(props: Option<&Value>) -> bool {
+    let Some(props) = props else { return false };
+    [
+        "total_slots",
+        "build_info",
+        "role",
+        "model_alias",
+        "endpoint_slots",
+    ]
+    .iter()
+    .any(|key| props.get(*key).is_some())
+}
+
+/// A model list containing an entry that llama.cpp labels or annotates.
+fn models_fingerprint(models: Option<&Value>) -> bool {
+    let Some(list) = models
+        .and_then(|models| models.get("data"))
+        .and_then(Value::as_array)
+    else {
+        return false;
+    };
+    list.iter().any(entry_is_llamacpp)
+}
+
+/// One model entry: labeled `owned_by` llama.cpp, or carrying the
+/// `/status/value` or `memory` fields a llama.cpp server adds.
+fn entry_is_llamacpp(entry: &Value) -> bool {
+    let labeled = str_field(entry, "owned_by").is_some_and(|owner| {
+        owner.eq_ignore_ascii_case("llamacpp") || owner.eq_ignore_ascii_case("llama.cpp")
+    });
+    labeled
+        || entry.pointer("/status/value").is_some()
+        || entry.get("memory").is_some()
 }
 
 /// A model with its slot counts, as the header shows it.
@@ -396,41 +412,28 @@ fn probe_base(base: &str) -> Result<Info, String> {
         return Err(NOT_LLAMACPP.to_owned());
     }
     let listed = models.as_ref().map(parse_models).unwrap_or_default();
-    let declared = props
-        .as_ref()
-        .and_then(|props| props.get("total_slots"))
-        .and_then(Value::as_u64);
-    let sleeping = props
-        .as_ref()
-        .and_then(|props| props.get("is_sleeping"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    Ok(Info {
+        models: slot_usage(base, &listed, props.as_ref()),
+        note: note_of(props.as_ref()),
+    })
+}
 
-    // A router needs `?model=` on `/slots` and refuses the plain path; a
-    // single-model server is the other way round. Try the router form first,
-    // and once one model answers without it, use that form for the models left
-    // in this round. One wasted request per poll is cheaper than remembering a
-    // form per server across restarts of the poll.
+/// One round of `/slots`, one row per listed model that is not known to be
+/// unloaded, plus a row for the server itself when it lists no models at all.
+fn slot_usage(base: &str, listed: &[ModelEntry], props: Option<&Value>) -> Vec<SlotModel> {
+    let declared = declared_slots(props);
     let mut ask_by_model = true;
-    let mut models_out = Vec::new();
-    for entry in &listed {
+    let mut models = Vec::new();
+    for entry in listed {
         if entry.loaded == Some(false) {
             continue;
         }
-        let found = slots_of(base, &entry.name, ask_by_model).or_else(|| {
-            if ask_by_model {
-                ask_by_model = false;
-                slots_of(base, &entry.name, false)
-            } else {
-                None
-            }
-        });
-        let (busy, total, ctx) = match found {
+        let (busy, total, ctx) = match slots_for(base, &entry.name, &mut ask_by_model) {
             Some(use_) => (use_.busy, use_.total, use_.ctx),
             // No slot list: fall back to the count `/props` declared.
-            None => (0, declared.map(|n| n as usize).unwrap_or(0), None),
+            None => (0, declared, None),
         };
-        models_out.push(SlotModel {
+        models.push(SlotModel {
             name: entry.name.clone(),
             loaded: true,
             busy,
@@ -438,30 +441,57 @@ fn probe_base(base: &str) -> Result<Info, String> {
             ctx,
         });
     }
-    if models_out.is_empty() && listed.is_empty() {
+    if models.is_empty() && listed.is_empty() {
         // A server that lists no models but reports slots: show what `/props`
         // calls itself, otherwise the row would be empty.
-        models_out.push(SlotModel {
+        models.push(SlotModel {
             name: props
-                .as_ref()
                 .and_then(|props| str_field(props, "model_alias"))
                 .unwrap_or("llama.cpp")
                 .to_owned(),
             loaded: true,
             busy: 0,
-            total: declared.map(|n| n as usize).unwrap_or(0),
+            total: declared,
             ctx: None,
         });
     }
-    let note = sleeping.then(|| "sleeping".to_owned()).or_else(|| {
+    models
+}
+
+/// Ask `/slots` for one model: the router form first, falling back to the
+/// plain path and remembering the winner for the rest of the round. A router
+/// needs `?model=` and refuses the plain path; a single-model server is the
+/// other way round. One wasted request per poll is cheaper than remembering a
+/// form per server across restarts of the poll.
+fn slots_for(base: &str, model: &str, ask_by_model: &mut bool) -> Option<SlotUse> {
+    let found = slots_of(base, model, *ask_by_model);
+    if found.is_none() && *ask_by_model {
+        *ask_by_model = false;
+        slots_of(base, model, false)
+    } else {
+        found
+    }
+}
+
+/// The total slot count `/props` declares, 0 when the answer has none.
+fn declared_slots(props: Option<&Value>) -> usize {
+    props
+        .and_then(|props| props.get("total_slots"))
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(0)
+}
+
+/// The note the row shows: "sleeping" when the server is, else its role.
+fn note_of(props: Option<&Value>) -> Option<String> {
+    let sleeping = props
+        .and_then(|props| props.get("is_sleeping"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    sleeping.then(|| "sleeping".to_owned()).or_else(|| {
         props
-            .as_ref()
             .and_then(|props| str_field(props, "role"))
             .map(|role| role.to_owned())
-    });
-    Ok(Info {
-        models: models_out,
-        note,
     })
 }
 
@@ -630,60 +660,7 @@ impl LlamaCpp {
     pub(crate) fn rows(&self, rate: &mut dyn FnMut(&str) -> f64) -> Vec<Line<'static>> {
         let mut rows = Vec::new();
         for (endpoint, server) in &self.servers {
-            let Some(info) = server.info.as_ref() else {
-                // Never answered, or answered as something else: one quiet row.
-                rows.push(Line::from(vec![
-                    Span::styled(format!(" {endpoint} "), DIM),
-                    Span::styled(
-                        server
-                            .error
-                            .clone()
-                            .unwrap_or_else(|| "not asked yet".to_owned()),
-                        DIM,
-                    ),
-                ]));
-                continue;
-            };
-            if server.stale {
-                // The slots below are the last known ones, not a live answer.
-                rows.push(Line::from(vec![
-                    Span::styled(format!(" {endpoint} "), DIM),
-                    Span::styled(
-                        format!(
-                            "last answer {} ago · {}",
-                            crate::text::format_duration(
-                                server.checked.map_or(Duration::ZERO, |at| at.elapsed())
-                            ),
-                            server.error.clone().unwrap_or_default()
-                        ),
-                        RED,
-                    ),
-                ]));
-            }
-            let loaded: Vec<&SlotModel> = info.models.iter().filter(|model| model.loaded).collect();
-            if loaded.is_empty() {
-                let note = info
-                    .note
-                    .as_deref()
-                    .map(|note| format!(" {note}"))
-                    .unwrap_or_default();
-                rows.push(Line::from(vec![
-                    Span::styled(format!(" {endpoint} "), DIM),
-                    Span::styled(
-                        format!("no model loaded · {} known{note}", info.models.len()),
-                        DIM,
-                    ),
-                ]));
-                continue;
-            }
-            for model in loaded {
-                rows.push(model_row(
-                    endpoint,
-                    model,
-                    &server.graph(&model.name),
-                    rate(endpoint),
-                ));
-            }
+            rows.extend(server_rows(endpoint, server, rate));
         }
         if rows.len() > MAX_ROWS {
             let hidden = rows.len() - MAX_ROWS;
@@ -695,6 +672,62 @@ impl LlamaCpp {
         }
         rows
     }
+}
+
+/// The rows for one server's last answer: the no-answer, stale and no-model
+/// states, or a row per loaded model.
+fn server_rows(
+    endpoint: &str,
+    server: &Server,
+    rate: &mut dyn FnMut(&str) -> f64,
+) -> Vec<Line<'static>> {
+    let Some(info) = server.info.as_ref() else {
+        // Never answered, or answered as something else: one quiet row.
+        let message = server.error.clone().unwrap_or_else(|| "not asked yet".to_owned());
+        return vec![endpoint_line(endpoint, &message, DIM)];
+    };
+    let mut rows = Vec::new();
+    if server.stale {
+        // The slots below are the last known ones, not a live answer.
+        let age = server.checked.map_or(Duration::ZERO, |at| at.elapsed());
+        let message = format!(
+            "last answer {} ago · {}",
+            crate::text::format_duration(age),
+            server.error.clone().unwrap_or_default()
+        );
+        rows.push(endpoint_line(endpoint, &message, RED));
+    }
+    let loaded: Vec<&SlotModel> = info.models.iter().filter(|model| model.loaded).collect();
+    if loaded.is_empty() {
+        let note = info
+            .note
+            .as_deref()
+            .map(|note| format!(" {note}"))
+            .unwrap_or_default();
+        rows.push(endpoint_line(
+            endpoint,
+            &format!("no model loaded · {} known{note}", info.models.len()),
+            DIM,
+        ));
+    } else {
+        for model in &loaded {
+            rows.push(model_row(
+                endpoint,
+                model,
+                &server.graph(&model.name),
+                rate(endpoint),
+            ));
+        }
+    }
+    rows
+}
+
+/// One endpoint row: the endpoint name, then a message in the state's style.
+fn endpoint_line(endpoint: &str, message: &str, style: Style) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(format!(" {endpoint} "), DIM),
+        Span::styled(message.to_owned(), style),
+    ])
 }
 
 fn push_sample(history: &mut HashMap<String, VecDeque<usize>>, key: &str, busy: usize) {

@@ -106,26 +106,9 @@ fn start_ai_naming(app: &mut App, name_tx: &mpsc::Sender<NameResult>) {
     });
 }
 
-/// Returns false when the user quits.
-pub(crate) fn handle_event(
-    app: &mut App,
-    event: Event,
-    name_tx: &mpsc::Sender<NameResult>,
-) -> bool {
-    let code = match event {
-        Event::Mouse(mouse) => {
-            handle_mouse(app, mouse);
-            return true;
-        }
-        Event::Key(k) if k.kind == KeyEventKind::Press => k.code,
-        _ => return true,
-    };
-    if app.rename.is_some() {
-        handle_rename_key(app, code);
-        return true;
-    }
+/// Chat selection and body scrolling: the arrows, Home/End and page up/down.
+fn handle_navigation(app: &mut App, code: KeyCode) {
     match code {
-        KeyCode::Char('q') => return false,
         KeyCode::Left if !app.chats.is_empty() => {
             app.selected = app.selected.checked_sub(1).unwrap_or(app.chats.len() - 1)
         }
@@ -164,6 +147,14 @@ pub(crate) fn handle_event(
                 c.scroll_down(page_size(app.body_rows));
             }
         }
+        _ => {}
+    }
+}
+
+/// Panels and views: the help panel, the next running chat, the request
+/// toggle, and the llama.cpp slot rows in the header.
+fn handle_view_toggle(app: &mut App, code: KeyCode) {
+    match code {
         KeyCode::Char('?') => app.help = !app.help,
         KeyCode::Char('n') => app.next_running(),
         KeyCode::Char('t') => app.toggle_requests(),
@@ -177,6 +168,14 @@ pub(crate) fn handle_event(
                 "llama.cpp slot rows off".into()
             }
         }
+        _ => {}
+    }
+}
+
+/// What happens to a chat: close, clean, merge, group, ungroup, dump,
+/// auto-clean, rename, and ask the local model for a name.
+fn handle_chat_command(app: &mut App, code: KeyCode, name_tx: &mpsc::Sender<NameResult>) {
+    match code {
         KeyCode::Char('x') => app.close(),
         KeyCode::Char('X') => app.clean_done(),
         KeyCode::Char('m') => app.merge_prev(),
@@ -198,5 +197,31 @@ pub(crate) fn handle_event(
         KeyCode::Char('R') => start_ai_naming(app, name_tx),
         _ => {}
     }
+}
+
+/// Returns false when the user quits.
+pub(crate) fn handle_event(
+    app: &mut App,
+    event: Event,
+    name_tx: &mpsc::Sender<NameResult>,
+) -> bool {
+    let code = match event {
+        Event::Mouse(mouse) => {
+            handle_mouse(app, mouse);
+            return true;
+        }
+        Event::Key(k) if k.kind == KeyEventKind::Press => k.code,
+        _ => return true,
+    };
+    if app.rename.is_some() {
+        handle_rename_key(app, code);
+        return true;
+    }
+    if code == KeyCode::Char('q') {
+        return false;
+    }
+    handle_navigation(app, code);
+    handle_view_toggle(app, code);
+    handle_chat_command(app, code, name_tx);
     true
 }

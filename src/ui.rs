@@ -13,7 +13,7 @@ use crate::text::middle_elide;
 use crate::transcript::stats_text;
 use crate::ui::body::{render_body, segment_anchor_rows, wrapped_total};
 use crate::ui::tab_bar::build_tab_line;
-use crate::ui::timeline::{keep_row_visible, timeline_body};
+use crate::ui::timeline::{keep_row_visible, timeline_body, Timeline};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
@@ -67,40 +67,51 @@ pub(crate) fn draw(frame: &mut ratatui::Frame, app: &mut App) {
         ])
         .split(frame.area());
     frame.render_widget(Paragraph::new(Text::from(header_lines)), areas[0]);
-    let (tab_line, tab_hits) = {
-        let items: Vec<(String, Style)> = app
-            .chats
-            .iter()
-            .map(|c| {
-                // Tab color tracks the last generated thing: orange for a tool
-                // call, gray for thinking, white for an answer.
-                let marker = if c.finish().is_none() { "●" } else { "✓" };
-                let label = c.name.clone().unwrap_or_else(|| c.id().to_owned());
-                let prefix = if c.parent.is_some() { "↳ " } else { "" };
-                (
-                    format!(
-                        " {prefix}{} {} ",
-                        middle_elide(&label, TAB_LABEL_MAX_CHARS),
-                        marker
-                    ),
-                    Style::default().fg(c.state_color()),
-                )
-            })
-            .collect();
-        build_tab_line(
-            &items,
-            app.selected,
-            areas[1].width.saturating_sub(BORDER_CELLS) as usize,
-        )
-    };
-    app.tab_area = areas[1];
+    render_tab_bar(frame, app, areas[1]);
+    let timeline_width = (areas[2].width / 3).clamp(24, 36);
+    let content = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Length(timeline_width), Constraint::Min(1)])
+        .split(areas[2]);
+    render_chat_panes(frame, app, &content);
+    render_footer(frame, app, areas[3]);
+}
+
+/// The tab bar: one item per chat, its line and hitboxes recorded for mouse
+/// events, and the bordered block that renders it.
+fn render_tab_bar(frame: &mut ratatui::Frame, app: &mut App, area: Rect) {
+    let items: Vec<(String, Style)> = app
+        .chats
+        .iter()
+        .map(|c| {
+            // Tab color tracks the last generated thing: orange for a tool
+            // call, gray for thinking, white for an answer.
+            let marker = if c.finish().is_none() { "●" } else { "✓" };
+            let label = c.name.clone().unwrap_or_else(|| c.id().to_owned());
+            let prefix = if c.parent.is_some() { "↳ " } else { "" };
+            (
+                format!(
+                    " {prefix}{} {} ",
+                    middle_elide(&label, TAB_LABEL_MAX_CHARS),
+                    marker
+                ),
+                Style::default().fg(c.state_color()),
+            )
+        })
+        .collect();
+    let (tab_line, tab_hits) = build_tab_line(
+        &items,
+        app.selected,
+        area.width.saturating_sub(BORDER_CELLS) as usize,
+    );
+    app.tab_area = area;
     app.tab_hits = tab_hits
         .into_iter()
         .map(|(start, end, index)| {
             // The line renders inside the block border.
             (
-                start as u16 + areas[1].x + 1,
-                end as u16 + areas[1].x + 1,
+                start as u16 + area.x + 1,
+                end as u16 + area.x + 1,
                 index,
             )
         })
@@ -108,21 +119,19 @@ pub(crate) fn draw(frame: &mut ratatui::Frame, app: &mut App) {
     // The running count lives in the header, above this bar.
     frame.render_widget(
         Paragraph::new(tab_line).block(Block::bordered().title(" llama.cpp conversations ")),
-        areas[1],
+        area,
     );
-    let timeline_width = (areas[2].width / 3).clamp(24, 36);
-    let content = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(timeline_width), Constraint::Min(1)])
-        .split(areas[2]);
-    render_chat_panes(frame, app, &content);
-    let status = Paragraph::new(status_bar(app, areas[3].width));
+}
+
+/// The footer: the status line, wrapped while the keymap panel is open.
+fn render_footer(frame: &mut ratatui::Frame, app: &mut App, area: Rect) {
+    let status = Paragraph::new(status_bar(app, area.width));
     let status = if app.help {
         status.wrap(Wrap { trim: false })
     } else {
         status
     };
-    frame.render_widget(status, areas[3]);
+    frame.render_widget(status, area);
 }
 
 /// Render the timeline/stats/body panes for the selected chat, and record the
@@ -144,59 +153,17 @@ fn render_chat_panes(frame: &mut ratatui::Frame, app: &mut App, content: &[Rect]
             details[0],
         );
         let body = render_body(c);
-        let inner_width = details[1].width.saturating_sub(BORDER_CELLS) as usize;
-        let visible = details[1].height.saturating_sub(BORDER_CELLS) as usize;
-        app.body_rows = visible;
-        // The body wraps at its inner width, so the scroll range must be
-        // measured in wrapped display rows, not logical lines.
-        let body_rows = wrapped_total(&body.lines, inner_width);
-        let max = body_rows.saturating_sub(visible).min(u16::MAX as usize) as u16;
-        if c.follow {
-            c.scroll = max
-        }
-        // The entry whose anchor starts the visible area is the scroll
-        // position marker of the timeline.
-        let anchors = segment_anchor_rows(c, &body, inner_width as u16);
-        let top = c.scroll.min(max) as usize;
-        let active = anchors.iter().rposition(|&anchor| anchor <= top);
-        let timeline = timeline_body(c, active);
-        let segment_rows = timeline.segments;
-        // The timeline follows the active entry while the body follows the
-        // stream, so the underline never leaves the pane; wheel scrolling
-        // moves it until the next snap.
-        let tl_visible = content[0].height.saturating_sub(BORDER_CELLS) as usize;
-        let tl_max = segment_rows.len().saturating_sub(tl_visible) as u16;
-        if c.follow
-            && let Some(row) = active
-        {
-            c.timeline_scroll = keep_row_visible(row, tl_visible, tl_max);
-        }
-        c.timeline_scroll = c.timeline_scroll.min(tl_max);
+        app.body_rows = details[1].height.saturating_sub(BORDER_CELLS) as usize;
+        let (timeline, anchors) = scroll_state(c, &body, details[1], content[0]);
         frame.render_widget(
             Paragraph::new(timeline.text)
                 .block(Block::bordered().title(" timeline "))
                 .scroll((c.timeline_scroll, 0)),
             content[0],
         );
-        // The title shows the paused state, because a scrolled-back body
-        // stops moving without any other cue.
-        let mut title = vec![Span::raw(format!(
-            " {} | {} chunks | {} ",
-            c.model,
-            c.chunks(),
-            c.finish().unwrap_or("streaming")
-        ))];
-        if !c.follow {
-            title.push(Span::styled(
-                " paused ",
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            ));
-        }
         frame.render_widget(
             Paragraph::new(body)
-                .block(Block::bordered().title(Line::from(title)))
+                .block(Block::bordered().title(body_title(c)))
                 .wrap(Wrap { trim: false })
                 .scroll((c.scroll, 0)),
             details[1],
@@ -204,7 +171,7 @@ fn render_chat_panes(frame: &mut ratatui::Frame, app: &mut App, content: &[Rect]
         // Keep the geometry and anchors for mouse events.
         app.timeline_area = content[0];
         app.body_area = details[1];
-        app.timeline_segments = segment_rows;
+        app.timeline_segments = timeline.segments;
         app.body_anchors = anchors;
     } else {
         app.timeline_area = Rect::default();
@@ -221,6 +188,66 @@ fn render_chat_panes(frame: &mut ratatui::Frame, app: &mut App, content: &[Rect]
             content[1],
         );
     }
+}
+
+/// The scroll state of both panes for this frame: the body's range from its
+/// wrapped rows, and the timeline's active entry with its underline position.
+/// The body wraps at its inner width, so the range is measured in wrapped
+/// display rows, not logical lines. Following pins the body to the end and
+/// keeps the timeline underline on the active entry; wheel scrolling moves it
+/// until the next snap.
+fn scroll_state(
+    c: &mut Chat,
+    body: &Text<'static>,
+    body_area: Rect,
+    timeline_area: Rect,
+) -> (Timeline, Vec<usize>) {
+    let inner_width = body_area.width.saturating_sub(BORDER_CELLS) as usize;
+    let visible = body_area.height.saturating_sub(BORDER_CELLS) as usize;
+    let max = wrapped_total(&body.lines, inner_width)
+        .saturating_sub(visible)
+        .min(u16::MAX as usize) as u16;
+    if c.follow {
+        c.scroll = max
+    }
+    // The entry whose anchor starts the visible area is the scroll position
+    // marker of the timeline.
+    let anchors = segment_anchor_rows(c, body, inner_width as u16);
+    let top = c.scroll.min(max) as usize;
+    let active = anchors.iter().rposition(|&anchor| anchor <= top);
+    let timeline = timeline_body(c, active);
+    // The timeline follows the active entry while the body follows the
+    // stream, so the underline never leaves the pane; wheel scrolling moves
+    // it until the next snap.
+    let tl_visible = timeline_area.height.saturating_sub(BORDER_CELLS) as usize;
+    let tl_max = timeline.segments.len().saturating_sub(tl_visible) as u16;
+    if c.follow
+        && let Some(row) = active
+    {
+        c.timeline_scroll = keep_row_visible(row, tl_visible, tl_max);
+    }
+    c.timeline_scroll = c.timeline_scroll.min(tl_max);
+    (timeline, anchors)
+}
+
+/// The body title: model, chunk count, state — plus a `paused` marker, because
+/// a scrolled-back body stops moving without any other cue.
+fn body_title(c: &Chat) -> Line<'static> {
+    let mut title = vec![Span::raw(format!(
+        " {} | {} chunks | {} ",
+        c.model,
+        c.chunks(),
+        c.finish().unwrap_or("streaming")
+    ))];
+    if !c.follow {
+        title.push(Span::styled(
+            " paused ",
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    Line::from(title)
 }
 
 /// Rows the keymap panel needs at this width. The help text is one long line

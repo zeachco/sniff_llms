@@ -16,13 +16,14 @@ mod wire;
 
 use crate::app::App;
 use crate::capture::{
-    Elevation, check_interfaces, choose_elevation, default_interfaces, reap, requested_interfaces,
-    resolve_binary, start_capture,
+    Elevation, check_interfaces, choose_elevation, default_interfaces, reap,
+    requested_interfaces, resolve_binary, start_capture,
 };
 use crate::input::handle_event;
 use crate::llamacpp::Report;
 use crate::namer::NameResult;
 use crate::ui::draw;
+use crate::wire::Packet;
 use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -30,7 +31,7 @@ use crossterm::terminal::{
 use crossterm::{event, execute};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use std::process::ExitCode;
+use std::process::{Child, ExitCode};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use std::{env, io};
@@ -87,13 +88,37 @@ const LLAMA_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// How long the loop waits for input before redrawing.
 const REDRAW_TICK: Duration = Duration::from_millis(33);
 
-fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let args = env::args().collect::<Vec<_>>();
+/// The resolved capture request: which interfaces, with what elevation, and
+/// whether to stop after printing the plan.
+struct Plan {
+    interfaces: Vec<String>,
+    elevation: Elevation,
+    elevate: bool,
+    dry_run: bool,
+}
+
+/// Everything the redraw loop needs: the terminal, the app, the capture
+/// processes, and the channel ends it drains.
+struct Tui {
+    terminal: Terminal<CrosstermBackend<io::Stdout>>,
+    app: App,
+    captures: Vec<Child>,
+    packets: mpsc::Receiver<Packet>,
+    errors: mpsc::Receiver<String>,
+    name_tx: mpsc::Sender<NameResult>,
+    name_rx: mpsc::Receiver<NameResult>,
+    probe_tx: mpsc::Sender<Vec<String>>,
+    reports: mpsc::Receiver<Report>,
+}
+
+/// Parse the arguments and check the interfaces. `None` means the user asked
+/// for help, which is already printed.
+fn resolve_plan(args: &[String]) -> Result<Option<Plan>, Box<dyn std::error::Error>> {
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!("{USAGE}");
-        return Ok(());
+        return Ok(None);
     }
-    let requested = requested_interfaces(&args);
+    let requested = requested_interfaces(args);
     let explicit = !requested.is_empty();
     let interfaces = check_interfaces(
         if explicit {
@@ -105,65 +130,101 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let elevation = choose_elevation();
     let elevate = !args.iter().any(|a| a == "--no-elevate");
-    if args.iter().any(|a| a == "--dry-run") {
-        print_capture_plan(&interfaces, &elevation, elevate);
-        return Ok(());
-    }
-    let (mut captures, rx, err_rx) = start_capture(&interfaces, &elevation, elevate)?;
+    let dry_run = args.iter().any(|a| a == "--dry-run");
+    Ok(Some(Plan {
+        interfaces,
+        elevation,
+        elevate,
+        dry_run,
+    }))
+}
+
+/// Start the captures, take over the terminal, and wire the channels the loop
+/// drains.
+fn setup_tui(plan: &Plan) -> Result<Tui, Box<dyn std::error::Error>> {
+    let (captures, packets, errors) =
+        start_capture(&plan.interfaces, &plan.elevation, plan.elevate)?;
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
-    let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
-    let mut app = App::new();
+    let terminal = Terminal::new(CrosstermBackend::new(stdout))?;
+    let app = App::new();
     let (name_tx, name_rx) = mpsc::channel::<NameResult>();
     // The llama.cpp plugin polls on its own thread: a server that does not
     // answer must not stall the redraw loop.
     let (probe_tx, probe_rx) = mpsc::channel::<Vec<String>>();
     let (report_tx, report_rx) = mpsc::channel::<Report>();
     llamacpp::spawn(probe_rx, report_tx);
+    Ok(Tui {
+        terminal,
+        app,
+        captures,
+        packets,
+        errors,
+        name_tx,
+        name_rx,
+        probe_tx,
+        reports: report_rx,
+    })
+}
+
+/// Stop the captures and put the terminal back the way it was.
+fn teardown(tui: &mut Tui) {
+    for capture in tui.captures.iter_mut() {
+        let _ = capture.kill();
+    }
+    restore(&mut tui.terminal);
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let Some(plan) = resolve_plan(&env::args().collect::<Vec<_>>())? else {
+        return Ok(());
+    };
+    if plan.dry_run {
+        print_capture_plan(&plan.interfaces, &plan.elevation, plan.elevate);
+        return Ok(());
+    }
+    let mut tui = setup_tui(&plan)?;
     let mut last_reap = Instant::now();
     let mut last_probe = Instant::now();
     let result = loop {
-        while let Ok(p) = rx.try_recv() {
-            app.packet(p)
+        while let Ok(p) = tui.packets.try_recv() {
+            tui.app.packet(p)
         }
-        while let Ok(report) = report_rx.try_recv() {
-            app.llamacpp.merge(report);
+        while let Ok(report) = tui.reports.try_recv() {
+            tui.app.llamacpp.merge(report);
         }
         // Feed the token-rate meters before drawing, so the header shows the
         // throughput of the packets that just arrived.
-        app.sample_rates(Instant::now());
+        tui.app.sample_rates(Instant::now());
         if last_probe.elapsed() >= LLAMA_POLL_INTERVAL {
             last_probe = Instant::now();
-            let _ = probe_tx.send(app.llamacpp.candidates(&app.chats));
+            let _ = tui.probe_tx.send(tui.app.llamacpp.candidates(&tui.app.chats));
         }
         if last_reap.elapsed() >= REAP_INTERVAL {
             last_reap = Instant::now();
-            let (running, detail) = reap(&mut captures, &err_rx);
+            let (running, detail) = reap(&mut tui.captures, &tui.errors);
             if running == 0 {
                 let detail = detail.trim().replace('\n', " · ");
-                app.status = if detail.is_empty() {
+                tui.app.status = if detail.is_empty() {
                     "capture stopped".into()
                 } else {
                     format!("capture stopped: {detail}")
                 };
             }
         }
-        while let Ok(named) = name_rx.try_recv() {
-            app.apply_name_result(named);
+        while let Ok(named) = tui.name_rx.try_recv() {
+            tui.app.apply_name_result(named);
         }
-        terminal.draw(|f| draw(f, &mut app))?;
+        tui.terminal.draw(|f| draw(f, &mut tui.app))?;
         if !event::poll(REDRAW_TICK)? {
             continue;
         }
-        if !handle_event(&mut app, event::read()?, &name_tx) {
+        if !handle_event(&mut tui.app, event::read()?, &tui.name_tx) {
             break Ok(());
         }
     };
-    for capture in captures.iter_mut() {
-        let _ = capture.kill();
-    }
-    restore(&mut terminal);
+    teardown(&mut tui);
     result
 }
 

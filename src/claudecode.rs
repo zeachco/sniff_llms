@@ -12,15 +12,22 @@
 //! * How many bytes travel each way. The received bytes give a rough token
 //!   count, see `BYTES_PER_TOKEN`.
 //!
+//! Claude Code also writes `~/.claude/sessions/<pid>.json` for each running
+//! process. That file names the session and leads to its transcript, so a
+//! session that is unreadable on the wire can still be opened from disk.
+//!
 //! The process lookup runs on its own thread, like the llama.cpp poller, so a
 //! slow `lsof` cannot stall the redraw loop. Bytes seen before the answer
 //! arrives wait in the flow and are booked when the owner is known.
 
 use crate::capture::command_stdout;
 use crate::llamacpp::split_host_port;
+use crate::json::str_field;
 use crate::text::human_count;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
 
@@ -79,11 +86,52 @@ pub(crate) fn estimated_chars(bytes: u64) -> usize {
 // ------------------------------------------------------------------ process
 
 /// The process that owns the client end of a connection.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Process {
     pub(crate) pid: u32,
     /// The full command line, as `ps` prints it.
     pub(crate) command: String,
+    /// What Claude Code recorded on disk for this pid, when it did.
+    pub(crate) recorded: Option<Recorded>,
+}
+
+/// What `~/.claude/sessions/<pid>.json` says about a running Claude Code.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Recorded {
+    /// The session's name, as Claude Code shows it.
+    pub(crate) name: Option<String>,
+    /// The transcript: one JSON line per message, under `~/.claude/projects`.
+    pub(crate) transcript: Option<PathBuf>,
+}
+
+/// Read a session record. The transcript of session `<id>` started in `<cwd>`
+/// is `<claude_dir>/projects/<cwd, every non-alphanumeric character as ->/<id>.jsonl`.
+pub(crate) fn recorded_session(record: &Value, claude_dir: &Path) -> Recorded {
+    let transcript = str_field(record, "sessionId")
+        .zip(str_field(record, "cwd"))
+        .map(|(id, cwd)| {
+            let project: String = cwd
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect();
+            claude_dir
+                .join("projects")
+                .join(project)
+                .join(format!("{id}.jsonl"))
+        });
+    Recorded {
+        name: str_field(record, "name").map(str::to_owned),
+        transcript,
+    }
+}
+
+/// The record of one pid, with the transcript only when the file exists.
+fn recorded_for(pid: u32) -> Option<Recorded> {
+    let claude_dir = PathBuf::from(std::env::var_os("HOME")?).join(".claude");
+    let text = std::fs::read_to_string(claude_dir.join(format!("sessions/{pid}.json"))).ok()?;
+    let mut recorded = recorded_session(&serde_json::from_str(&text).ok()?, &claude_dir);
+    recorded.transcript = recorded.transcript.filter(|path| path.is_file());
+    Some(recorded)
 }
 
 impl Process {
@@ -136,6 +184,7 @@ fn owner_of(client: &str) -> Option<Process> {
     Some(Process {
         pid,
         command: command.trim().to_owned(),
+        recorded: recorded_for(pid),
     })
 }
 
@@ -166,6 +215,8 @@ pub(crate) struct Session {
     pub(crate) server: String,
     pub(crate) sent: u64,
     pub(crate) received: u64,
+    /// The session's name and transcript, when Claude Code recorded them.
+    pub(crate) recorded: Recorded,
 }
 
 impl Session {
@@ -177,11 +228,18 @@ impl Session {
     }
 
     pub(crate) fn answer_note(&self) -> String {
-        format!(
+        let mut note = format!(
             "(encrypted with TLS · about {} bytes received)\n\
              The token counts are estimates: {BYTES_PER_TOKEN} received bytes count as one token.",
             human_count(self.received)
-        )
+        );
+        if let Some(transcript) = &self.recorded.transcript {
+            note.push_str(&format!(
+                "\n\nThe readable transcript is on disk (press o to open it):\n{}",
+                transcript.display()
+            ));
+        }
+        note
     }
 }
 
@@ -293,13 +351,24 @@ impl ClaudeCode {
         };
         let (id, client) = identify(owner.process.as_ref(), &flow.client);
         flow.session = Some(id.clone());
-        self.sessions.entry(id.clone()).or_insert(Session {
+        let session = self.sessions.entry(id.clone()).or_insert(Session {
             id,
             client,
             server: flow.server.clone(),
             sent: 0,
             received: 0,
+            recorded: Recorded::default(),
         });
+        // Every new connection brings a fresh record: `/clear` and `/resume`
+        // change the session of a process that keeps its pid.
+        if let Some(recorded) = owner.process.and_then(|process| process.recorded) {
+            session.recorded = recorded;
+        }
+    }
+
+    /// The transcript on disk of the session a chat shows.
+    pub(crate) fn transcript(&self, chat_id: &str) -> Option<&Path> {
+        self.sessions.get(chat_id)?.recorded.transcript.as_deref()
     }
 
     /// Move a flow's waiting bytes to its session. `None` while the owner of

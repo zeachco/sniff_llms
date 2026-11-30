@@ -4,8 +4,10 @@
 use crate::app::App;
 use crate::chat::Chat;
 use crate::chat::turn::SegKind;
+use crate::capture::resolve_binary;
 use crate::claudecode::{Owner, REQUEST_MIN_BYTES, estimated_chars};
 use serde_json::Value;
+use std::process::{Command, Stdio};
 use std::time::Instant;
 
 /// What an encrypted chat shows where a readable one shows its model and its
@@ -54,6 +56,7 @@ impl App {
                     Some(session.client.clone()),
                 );
                 chat.backend = Some("anthropic".into());
+                chat.name = session.recorded.name.clone();
                 self.place_chat(chat, None)
             }
         };
@@ -72,5 +75,37 @@ impl App {
         // lost on every packet.
         let before = estimated_chars(session.received - booked.received);
         turn.push_chars(SegKind::Encrypted, estimated_chars(session.received) - before);
+    }
+
+    /// Open the transcript Claude Code keeps on disk for the selected chat, in
+    /// the desktop's text editor.
+    pub(crate) fn open_transcript(&mut self) {
+        let transcript = self
+            .chats
+            .get(self.selected)
+            .and_then(|chat| self.claudecode.transcript(chat.id()));
+        let Some(path) = transcript else {
+            self.status = "no transcript on disk for this chat".into();
+            return;
+        };
+        // `open -t` picks the text editor: a `.jsonl` file has no default app.
+        let (opener, flags): (&str, &[&str]) = if cfg!(target_os = "macos") {
+            ("open", &["-t"])
+        } else {
+            ("xdg-open", &[])
+        };
+        let started = resolve_binary(opener).map(|program| {
+            Command::new(program)
+                .args(flags)
+                .arg(path)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+        });
+        self.status = match started {
+            Some(Ok(_)) => format!("opened {}", path.display()),
+            Some(Err(err)) => format!("{opener} failed: {err}"),
+            None => format!("`{opener}` not found; the transcript is {}", path.display()),
+        };
     }
 }

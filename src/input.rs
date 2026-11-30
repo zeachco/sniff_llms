@@ -182,6 +182,7 @@ fn handle_chat_command(app: &mut App, code: KeyCode, name_tx: &mpsc::Sender<Name
         KeyCode::Char('g') => app.group(),
         KeyCode::Char('u') => app.ungroup(),
         KeyCode::Char('d') => app.dump(),
+        KeyCode::Char('o') => app.open_transcript(),
         KeyCode::Char('a') => {
             app.auto_clean = app.auto_clean.next();
             app.status = format!("auto-clean: {}", app.auto_clean.label())

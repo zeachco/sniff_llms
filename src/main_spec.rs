@@ -2204,6 +2204,7 @@ fn claude_owner(client: &str, pid: u32) -> Owner {
         process: Some(Process {
             pid,
             command: "claude --permission-mode auto".into(),
+            recorded: None,
         }),
     }
 }
@@ -2225,12 +2226,13 @@ fn recognizes_the_anthropic_api_by_address_or_by_client_hello() {
 fn names_the_process_behind_a_connection() {
     assert_eq!(lsof_pid("p2694\nf12\n"), Some(2694));
     assert_eq!(lsof_pid(""), None);
-    let native = Process { pid: 1, command: "claude --permission-mode auto".into() };
+    let native = Process { pid: 1, command: "claude --permission-mode auto".into(), recorded: None };
     let npm = Process {
         pid: 2,
         command: "node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js".into(),
+        recorded: None,
     };
-    let other = Process { pid: 3, command: "/usr/bin/python3 agent.py".into() };
+    let other = Process { pid: 3, command: "/usr/bin/python3 agent.py".into(), recorded: None };
     assert!(native.is_claude_code());
     assert!(npm.is_claude_code());
     assert!(!other.is_claude_code());
@@ -2327,4 +2329,34 @@ fn binary_ngrep_output_does_not_end_the_capture() {
     app.encrypted_owner(claude_owner(client, 2694));
     // 300 bytes and the line end, not three bytes for each replaced byte.
     assert_eq!(app.chats[0].out_tokens(), 301 / BYTES_PER_TOKEN);
+}
+
+#[test]
+fn a_session_record_leads_to_the_transcript_on_disk() {
+    use crate::claudecode::{Recorded, recorded_session};
+    use std::path::{Path, PathBuf};
+    let record = json!({
+        "pid": 2694,
+        "sessionId": "0ef4c349-9261",
+        "cwd": "/Users/me/dev/sniff_llms",
+        "name": "sniff-llms-37",
+    });
+    let recorded = recorded_session(&record, Path::new("/Users/me/.claude"));
+    let transcript =
+        PathBuf::from("/Users/me/.claude/projects/-Users-me-dev-sniff-llms/0ef4c349-9261.jsonl");
+    assert_eq!(recorded.name.as_deref(), Some("sniff-llms-37"));
+    assert_eq!(recorded.transcript.as_deref(), Some(transcript.as_path()));
+    assert_eq!(recorded_session(&json!({}), Path::new("/x")), Recorded::default());
+
+    // The chat takes the session's name and shows where the transcript is.
+    let mut app = App::new();
+    let client = "10.0.0.5:64876";
+    app.packet(tls_packet(API, client, 1000));
+    let mut owner = claude_owner(client, 2694);
+    owner.process.as_mut().unwrap().recorded = Some(recorded);
+    app.encrypted_owner(owner);
+    assert_eq!(app.chats[0].name.as_deref(), Some("sniff-llms-37"));
+    let text = render_chat(&app.chats[0]);
+    assert!(text.contains("(press o to open it):\n/Users/me/.claude/projects/"), "{text}");
+    assert_eq!(app.claudecode.transcript("claude-code-2694"), Some(transcript.as_path()));
 }

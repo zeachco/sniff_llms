@@ -131,6 +131,8 @@ pub(crate) fn segment_anchor_rows(c: &Chat, body: &Text<'static>, width: u16) ->
                     answer_at += segment.chars;
                     line
                 }
+                // The answer section holds the encrypted note.
+                SegKind::Encrypted => answer_start,
                 SegKind::Tool => {
                     let call = segment.tool_call.unwrap_or(0);
                     let at = tool_starts

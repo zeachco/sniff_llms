@@ -1,6 +1,7 @@
 mod app;
 mod capture;
 mod chat;
+mod claudecode;
 mod flow;
 mod input;
 mod json;
@@ -15,6 +16,7 @@ mod ui;
 mod wire;
 
 use crate::app::App;
+use crate::claudecode::Owner;
 use crate::capture::{
     Elevation, check_interfaces, choose_elevation, default_interfaces, reap,
     requested_interfaces, resolve_binary, start_capture,
@@ -109,6 +111,7 @@ struct Tui {
     name_rx: mpsc::Receiver<NameResult>,
     probe_tx: mpsc::Sender<Vec<String>>,
     reports: mpsc::Receiver<Report>,
+    owners: mpsc::Receiver<Owner>,
 }
 
 /// Parse the arguments and check the interfaces. `None` means the user asked
@@ -148,13 +151,19 @@ fn setup_tui(plan: &Plan) -> Result<Tui, Box<dyn std::error::Error>> {
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
     let terminal = Terminal::new(CrosstermBackend::new(stdout))?;
-    let app = App::new();
+    let mut app = App::new();
     let (name_tx, name_rx) = mpsc::channel::<NameResult>();
     // The llama.cpp plugin polls on its own thread: a server that does not
     // answer must not stall the redraw loop.
     let (probe_tx, probe_rx) = mpsc::channel::<Vec<String>>();
     let (report_tx, report_rx) = mpsc::channel::<Report>();
     llamacpp::spawn(probe_rx, report_tx);
+    // The Claude Code plugin asks the OS who owns a connection, also on its
+    // own thread.
+    let (ask_tx, ask_rx) = mpsc::channel();
+    let (owner_tx, owner_rx) = mpsc::channel::<Owner>();
+    claudecode::spawn(ask_rx, owner_tx);
+    app.claudecode.connect(ask_tx);
     Ok(Tui {
         terminal,
         app,
@@ -165,6 +174,7 @@ fn setup_tui(plan: &Plan) -> Result<Tui, Box<dyn std::error::Error>> {
         name_rx,
         probe_tx,
         reports: report_rx,
+        owners: owner_rx,
     })
 }
 
@@ -190,6 +200,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let result = loop {
         while let Ok(p) = tui.packets.try_recv() {
             tui.app.packet(p)
+        }
+        while let Ok(owner) = tui.owners.try_recv() {
+            tui.app.encrypted_owner(owner);
         }
         while let Ok(report) = tui.reports.try_recv() {
             tui.app.llamacpp.merge(report);

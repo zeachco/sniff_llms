@@ -70,6 +70,9 @@ impl App {
         let mut endpoints = [src.to_owned(), dst.to_owned()];
         endpoints.sort();
         let key = endpoints.join(" <-> ");
+        if self.encrypted_packet(&key, src, dst, &packet.payload) {
+            return;
+        }
         let framed = framed_direction(&packet.payload);
         let Some(direction) = self.resolve_direction(&key, src, dst, &packet.payload, framed)
         else {
@@ -199,7 +202,7 @@ impl App {
         self.place_chat(chat, parent)
     }
     /// Insert a new chat at the end of its parent's group, or as the last tab.
-    fn place_chat(&mut self, mut chat: Chat, parent: Option<usize>) -> usize {
+    pub(super) fn place_chat(&mut self, mut chat: Chat, parent: Option<usize>) -> usize {
         let id = chat.id().to_owned();
         let position = match parent {
             Some(parent_index) => {

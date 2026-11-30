@@ -25,6 +25,8 @@ pub(crate) enum SegKind {
     Thinking,
     Answer,
     Tool,
+    /// Output of a session the sniffer cannot read; only its size is known.
+    Encrypted,
 }
 
 impl SegKind {
@@ -33,6 +35,7 @@ impl SegKind {
             SegKind::Thinking => "thinking",
             SegKind::Answer => "answer",
             SegKind::Tool => "tool",
+            SegKind::Encrypted => "encrypted",
         }
     }
 }
@@ -95,7 +98,10 @@ impl Turn {
     /// Extend the active segment of `kind`, or close the previous one and start
     /// a new segment when the kind changes.
     fn push(&mut self, kind: SegKind, text: &str) {
-        let chars = text.chars().count();
+        self.push_chars(kind, text.chars().count());
+    }
+    /// `push` for output whose size is known but whose text is not.
+    pub(crate) fn push_chars(&mut self, kind: SegKind, chars: usize) {
         if chars == 0 {
             return;
         }
@@ -130,7 +136,7 @@ impl Turn {
             last.tool_call = Some(call);
         }
     }
-    fn close_active(&mut self) {
+    pub(crate) fn close_active(&mut self) {
         if let Some(last) = self.segments.last_mut() {
             last.ended.get_or_insert_with(Instant::now);
         }

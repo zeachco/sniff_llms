@@ -104,7 +104,8 @@ fn request_text(request: Option<&Value>) -> String {
     if let Some(messages) = request_messages(r) {
         messages_text(messages, 0)
     } else {
-        serde_json::to_string_pretty(r).unwrap_or_default()
+        // A request that is only a note (an encrypted session) prints as is.
+        text_of(r, true)
     }
 }
 

@@ -132,6 +132,25 @@ the selected one and shows a `+N` count on either side for the hidden tabs.
 New chats never steal the selection; they are appended and shown in the tab
 bar, and the status line records their captured ID.
 
+## Claude Code and other encrypted sessions
+
+Claude Code talks to the Anthropic API over TLS. The sniffer cannot read that
+content, and it does not try to. It still shows each session as a tab:
+
+- A connection counts as Anthropic API traffic if the server address is in the
+  range Anthropic publishes (`160.79.104.0/23`, port 443), or if the TLS
+  ClientHello names `api.anthropic.com`.
+- `lsof` maps the client port to a process and `ps` names it. If the process is
+  `claude`, the tab is `claude-code-<pid>`. Another process gets
+  `anthropic-client-<pid>`. If the process is not visible (another user, another
+  machine, no `lsof`), the tab is named after the client address.
+- The body shows the bytes sent and received, marked as encrypted. All the
+  connections of one process share one tab.
+- The token counts and the token rate of these tabs are estimates: 50 received
+  bytes count as one token (`BYTES_PER_TOKEN` in `src/claudecode.rs`). The real
+  figure depends on compression, thinking blocks and tool calls, so the estimate
+  can be wrong by a factor of two or three.
+
 ## The header
 
 The top row reports throughput for all sessions at once: estimated output tokens

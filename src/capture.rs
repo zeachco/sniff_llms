@@ -51,7 +51,7 @@ pub(crate) fn resolve_binary(name: &str) -> Option<PathBuf> {
         })
 }
 
-fn command_stdout(program: &str, args: &[&str]) -> Option<String> {
+pub(crate) fn command_stdout(program: &str, args: &[&str]) -> Option<String> {
     let out = Command::new(resolve_binary(program)?)
         .args(args)
         .output()
@@ -241,9 +241,21 @@ impl Elevation {
     }
 }
 
+/// The lines of `ngrep`'s output. `ngrep` replaces most non-printable bytes
+/// with `.`, but on macOS it prints the bytes from 0xA0 up as they are, so a
+/// binary packet (TLS, or text cut inside a character) is not valid UTF-8. A
+/// reader that stops at the first such line ends the capture: `ngrep` then
+/// dies on its closed pipe. Each bad byte becomes U+FFFD instead.
+pub(crate) fn decode_lines(output: impl BufRead) -> impl Iterator<Item = String> {
+    output
+        .split(b'\n')
+        .map_while(Result::ok)
+        .map(|line| String::from_utf8_lossy(&line).into_owned())
+}
+
 /// Group `ngrep -W byline` output into packets: a `T src -> dst` header line
 /// followed by its payload lines, with `####` between packets.
-fn frame_packets(lines: impl Iterator<Item = String>, tx: mpsc::Sender<Packet>) {
+pub(crate) fn frame_packets(lines: impl Iterator<Item = String>, tx: mpsc::Sender<Packet>) {
     let mut header = String::new();
     let mut payload = String::new();
     for line in lines {
@@ -299,7 +311,7 @@ fn spawn_ngrep(
     }
     let stdout = child.stdout.take().unwrap();
     thread::spawn(move || {
-        frame_packets(BufReader::new(stdout).lines().map_while(Result::ok), tx)
+        frame_packets(decode_lines(BufReader::new(stdout)), tx)
     });
     Ok(child)
 }

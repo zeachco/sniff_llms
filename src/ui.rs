@@ -28,6 +28,7 @@ impl SegKind {
             SegKind::Thinking => Color::DarkGray,
             SegKind::Answer => Color::White,
             SegKind::Tool => TOOL_ORANGE,
+            SegKind::Encrypted => Color::Magenta,
         }
     }
 }

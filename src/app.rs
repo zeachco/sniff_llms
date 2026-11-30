@@ -1,11 +1,13 @@
 //! The application state: every open chat, the flows feeding them, and what
 //! the user has selected.
 
+mod encrypted;
 mod ingest;
 mod tabs;
 mod threading;
 
 use crate::chat::Chat;
+use crate::claudecode::ClaudeCode;
 use crate::flow::Flow;
 use crate::llamacpp::LlamaCpp;
 use crate::rate::Meter;
@@ -86,6 +88,9 @@ pub(crate) struct App {
     /// The llama.cpp plugin: the servers the sessions talk to, and how many of
     /// their slots are busy.
     pub(crate) llamacpp: LlamaCpp,
+    /// The Claude Code plugin: the encrypted sessions with the Anthropic API,
+    /// their owning processes and their byte counts.
+    pub(crate) claudecode: ClaudeCode,
 }
 
 impl App {
@@ -110,6 +115,7 @@ impl App {
             rate: Meter::new(RATE_WINDOW),
             server_rates: HashMap::new(),
             llamacpp: LlamaCpp::default(),
+            claudecode: ClaudeCode::default(),
         }
     }
     /// Index of the chat whose first turn has this id.

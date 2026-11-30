@@ -2179,3 +2179,152 @@ fn the_keymap_panel_grows_to_fit_the_help_text() {
         );
     }
 }
+
+// ------------------------------------------------------------- claude code
+
+use crate::claudecode::{
+    BYTES_PER_TOKEN, Owner, Process, is_api_address, lsof_pid, names_api_host,
+};
+
+const API: &str = "160.79.104.10:443";
+
+/// A TLS packet as `ngrep` prints it: every non-printable byte is a dot.
+fn tls_packet(src: &str, dst: &str, bytes: usize) -> Packet {
+    Packet {
+        header: format!("T {src} -> {dst} [AP] #1"),
+        payload: ".".repeat(bytes),
+    }
+}
+
+fn claude_owner(client: &str, pid: u32) -> Owner {
+    let mut ends = [client.to_owned(), API.to_owned()];
+    ends.sort();
+    Owner {
+        key: ends.join(" <-> "),
+        process: Some(Process {
+            pid,
+            command: "claude --permission-mode auto".into(),
+        }),
+    }
+}
+
+#[test]
+fn recognizes_the_anthropic_api_by_address_or_by_client_hello() {
+    assert!(is_api_address(API));
+    assert!(is_api_address("160.79.105.200:443"));
+    assert!(!is_api_address("160.79.104.10:80"), "only the TLS port");
+    assert!(!is_api_address("140.82.113.3:443"), "someone else's server");
+
+    let hello = format!("....{}api.anthropic.com{}", ".".repeat(60), ".".repeat(200));
+    assert!(names_api_host(&hello));
+    let chatter = r#"{"messages":[{"role":"user","content":"what is api.anthropic.com?"}]}"#;
+    assert!(!names_api_host(chatter), "plain text that mentions the host");
+}
+
+#[test]
+fn names_the_process_behind_a_connection() {
+    assert_eq!(lsof_pid("p2694\nf12\n"), Some(2694));
+    assert_eq!(lsof_pid(""), None);
+    let native = Process { pid: 1, command: "claude --permission-mode auto".into() };
+    let npm = Process {
+        pid: 2,
+        command: "node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js".into(),
+    };
+    let other = Process { pid: 3, command: "/usr/bin/python3 agent.py".into() };
+    assert!(native.is_claude_code());
+    assert!(npm.is_claude_code());
+    assert!(!other.is_claude_code());
+}
+
+#[test]
+fn an_encrypted_session_opens_a_chat_once_its_owner_is_known() {
+    let mut app = App::new();
+    let client = "10.0.0.5:64876";
+    app.packet(tls_packet(client, API, 2000));
+    app.packet(tls_packet(API, client, 500));
+    assert!(app.chats.is_empty(), "the owner is still unknown");
+
+    app.encrypted_owner(claude_owner(client, 2694));
+    assert_eq!(app.chats.len(), 1);
+    let chat = &app.chats[0];
+    assert_eq!(chat.id(), "claude-code-2694");
+    assert_eq!(chat.client.as_deref(), Some("Claude Code (pid 2694)"));
+    assert_eq!(chat.backend.as_deref(), Some("anthropic"));
+    // The bytes that waited for the owner are booked with it.
+    assert_eq!(chat.out_tokens(), 500 / BYTES_PER_TOKEN);
+    let text = render_chat(chat);
+    assert!(text.contains("(encrypted with TLS · about 2k bytes sent)"), "{text}");
+    assert!(text.contains("bytes received"), "{text}");
+}
+
+#[test]
+fn encrypted_connections_of_one_process_share_a_chat_and_split_answers() {
+    let mut app = App::new();
+    let (first, second) = ("10.0.0.5:64876", "10.0.0.5:64884");
+    app.packet(tls_packet(API, first, 1000));
+    app.encrypted_owner(claude_owner(first, 2694));
+    app.packet(tls_packet(API, second, 1000));
+    app.encrypted_owner(claude_owner(second, 2694));
+    assert_eq!(app.chats.len(), 1, "one process, one chat");
+    assert_eq!(app.chats[0].last().segments.len(), 1, "one answer so far");
+
+    // A large packet from the client is a new request: the next bytes from
+    // the server start a new answer.
+    app.packet(tls_packet(first, API, 4000));
+    app.packet(tls_packet(API, first, 1000));
+    let chat = &app.chats[0];
+    assert_eq!(chat.last().segments.len(), 2);
+    assert_eq!(chat.out_tokens(), 3000 / BYTES_PER_TOKEN);
+    assert!(chat.last().segments.iter().all(|s| s.kind == SegKind::Encrypted));
+}
+
+#[test]
+fn a_closed_encrypted_chat_stays_closed() {
+    let mut app = App::new();
+    let client = "10.0.0.5:64876";
+    app.packet(tls_packet(API, client, 1000));
+    app.encrypted_owner(claude_owner(client, 2694));
+    app.close();
+    app.packet(tls_packet(API, client, 1000));
+    assert!(app.chats.is_empty());
+}
+
+#[test]
+fn an_unknown_owner_is_shown_by_its_address() {
+    let mut app = App::new();
+    let client = "10.0.0.9:50000";
+    app.packet(tls_packet(API, client, 1000));
+    let mut owner = claude_owner(client, 0);
+    owner.process = None;
+    app.encrypted_owner(owner);
+    assert_eq!(app.chats[0].id(), "anthropic-client-10.0.0.9");
+    assert_eq!(app.chats[0].client.as_deref(), Some("unknown process at 10.0.0.9"));
+}
+
+#[test]
+fn binary_ngrep_output_does_not_end_the_capture() {
+    use crate::capture::{decode_lines, frame_packets};
+    // What ngrep prints on macOS for a ClientHello and a data record: dots for
+    // the low bytes, the bytes from 0xA0 up as they are.
+    let mut output = b"T 10.0.0.5:50000 -> 160.79.104.10:443 [AP] #1\n....".to_vec();
+    output.extend([0xa0, 0xff, 0xc3, 0x28, 0xe2].repeat(20));
+    output.extend(b"api.anthropic.com");
+    output.extend([0xfe, 0xa9].repeat(40));
+    output.extend(b"\n\nT 160.79.104.10:443 -> 10.0.0.5:50000 [AP] #2\n");
+    output.extend([0xb0u8; 300]);
+    output.extend(b"\n");
+    let (tx, rx) = std::sync::mpsc::channel();
+    frame_packets(decode_lines(&output[..]), tx);
+    let packets: Vec<Packet> = rx.iter().collect();
+    assert_eq!(packets.len(), 2, "the reader went past the binary lines");
+    assert!(names_api_host(&packets[0].payload));
+
+    let mut app = App::new();
+    let client = "10.0.0.5:50000";
+    for packet in packets {
+        app.packet(packet);
+    }
+    app.encrypted_owner(claude_owner(client, 2694));
+    // 300 bytes and the line end, not three bytes for each replaced byte.
+    assert_eq!(app.chats[0].out_tokens(), 301 / BYTES_PER_TOKEN);
+}

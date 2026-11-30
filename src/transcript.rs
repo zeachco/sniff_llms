@@ -46,8 +46,8 @@ pub(crate) fn stats_text(c: &Chat) -> String {
         stats.push(format!("Tool calls: {tool_count}"));
     }
     if let Some(usage) = c.usage() {
-        let prompt = number_at(usage, &["prompt_tokens"]);
-        let completion = number_at(usage, &["completion_tokens"]);
+        let prompt = number_at(usage, &["prompt_tokens", "input_tokens"]);
+        let completion = number_at(usage, &["completion_tokens", "output_tokens"]);
         let total = number_at(usage, &["total_tokens"]);
         if prompt.is_some() || completion.is_some() || total.is_some() {
             stats.push(format!(

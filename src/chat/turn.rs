@@ -136,6 +136,32 @@ impl Turn {
             last.tool_call = Some(call);
         }
     }
+    /// Add a finished block of thinking or answer text. A stream appends its
+    /// deltas itself; this is for a block that arrives whole, from a
+    /// transcript on disk. Blocks of one kind are separated by a line break.
+    pub(crate) fn append_block(&mut self, kind: SegKind, text: &str) {
+        let target = match kind {
+            SegKind::Thinking => &mut self.reasoning,
+            _ => &mut self.answer,
+        };
+        let piece = if target.is_empty() {
+            text.to_owned()
+        } else {
+            format!("\n{text}")
+        };
+        target.push_str(&piece);
+        self.push(kind, &piece);
+    }
+    /// Add a finished tool call, for the same case as `append_block`.
+    pub(crate) fn append_tool_call(&mut self, id: &str, name: &str, arguments: String) {
+        let label = format!("{name} {arguments}");
+        self.tool_calls.push(ToolCall {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            arguments,
+        });
+        self.push_tool(self.tool_calls.len() - 1, &label);
+    }
     pub(crate) fn close_active(&mut self) {
         if let Some(last) = self.segments.last_mut() {
             last.ended.get_or_insert_with(Instant::now);

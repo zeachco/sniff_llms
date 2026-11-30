@@ -147,9 +147,13 @@ content, and it does not try to. It still shows each session as a tab:
 - The body shows the bytes sent and received, marked as encrypted. All the
   connections of one process share one tab.
 - Claude Code records each running process in `~/.claude/sessions/<pid>.json`.
-  The tab takes its name from that record, and the body shows the path of the
-  transcript under `~/.claude/projects`. Press `o` to open the transcript in
-  the text editor.
+  The tab takes its name from that record, and the record leads to the
+  transcript under `~/.claude/projects`. The sniffer follows that file like
+  `tail -f`: each API response becomes a turn with its request, thinking, text
+  and tool calls. It starts with the last 256 kB of the file. Press `o` to open
+  the whole transcript in the text editor.
+- A tab that has a transcript counts the tokens of the real text. Only a tab
+  without a transcript uses the estimate below.
 - The token counts and the token rate of these tabs are estimates: 50 received
   bytes count as one token (`BYTES_PER_TOKEN` in `src/claudecode.rs`). The real
   figure depends on compression, thinking blocks and tool calls, so the estimate

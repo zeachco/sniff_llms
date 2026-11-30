@@ -14,7 +14,9 @@
 //!
 //! Claude Code also writes `~/.claude/sessions/<pid>.json` for each running
 //! process. That file names the session and leads to its transcript, so a
-//! session that is unreadable on the wire can still be opened from disk.
+//! session that is unreadable on the wire can still be read from disk: the
+//! module follows the transcript like `tail -f` and hands each new reply of
+//! the model to the chat.
 //!
 //! The process lookup runs on its own thread, like the llama.cpp poller, so a
 //! slow `lsof` cannot stall the redraw loop. Bytes seen before the answer
@@ -26,6 +28,8 @@ use crate::json::str_field;
 use crate::text::human_count;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -203,6 +207,133 @@ pub(crate) fn spawn(asks: mpsc::Receiver<Ask>, owners: mpsc::Sender<Owner>) {
     });
 }
 
+// --------------------------------------------------------------- transcript
+
+/// How much of an existing transcript is read when the module starts to follow
+/// it. A long session has megabytes of history; the end is what matters.
+const TAIL_START_BYTES: u64 = 256 * 1024;
+
+/// One line of the model's reply in a transcript. Claude Code writes one line
+/// for each content block, and the blocks of one API response share an `id`.
+#[derive(Debug)]
+pub(crate) struct Reply {
+    /// The id of the API response (`msg_…`).
+    pub(crate) id: String,
+    pub(crate) model: Option<String>,
+    /// The user messages (prompts and tool results) written since the previous
+    /// reply: what this response answers.
+    pub(crate) request: Vec<Value>,
+    /// The content blocks: `thinking`, `text` or `tool_use`.
+    pub(crate) content: Vec<Value>,
+    pub(crate) stop: Option<String>,
+    pub(crate) usage: Option<Value>,
+}
+
+/// The text of a user message: a prompt is a string, a tool result is a list
+/// of blocks.
+fn user_text(content: &Value) -> String {
+    let Some(blocks) = content.as_array() else {
+        return content.as_str().map_or_else(|| content.to_string(), str::to_owned);
+    };
+    let mut parts = Vec::new();
+    for block in blocks {
+        match str_field(block, "type") {
+            Some("text") => parts.push(str_field(block, "text").unwrap_or_default().to_owned()),
+            Some("tool_result") => parts.push(format!(
+                "(result of {})\n{}",
+                str_field(block, "tool_use_id").unwrap_or("a tool"),
+                block.get("content").map(user_text).unwrap_or_default()
+            )),
+            _ => parts.push(block.to_string()),
+        }
+    }
+    parts.join("\n")
+}
+
+/// Read one transcript line. A user line waits in `pending` for the reply it
+/// belongs to; an assistant line becomes a `Reply`. Lines of subagents and the
+/// bookkeeping lines (titles, snapshots, attachments) are left out.
+pub(crate) fn reply_of(line: &Value, pending: &mut Vec<Value>) -> Option<Reply> {
+    let sidechain = line.get("isSidechain").and_then(Value::as_bool).unwrap_or(false);
+    let meta = line.get("isMeta").and_then(Value::as_bool).unwrap_or(false);
+    if sidechain || meta {
+        return None;
+    }
+    let message = line.get("message")?;
+    match str_field(line, "type")? {
+        "user" => {
+            let content = user_text(message.get("content")?);
+            pending.push(serde_json::json!({ "role": "user", "content": content }));
+            None
+        }
+        "assistant" => Some(Reply {
+            id: str_field(message, "id")?.to_owned(),
+            model: str_field(message, "model").map(str::to_owned),
+            request: std::mem::take(pending),
+            content: message
+                .get("content")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+            stop: str_field(message, "stop_reason").map(str::to_owned),
+            usage: message.get("usage").cloned(),
+        }),
+        _ => None,
+    }
+}
+
+/// A transcript that is followed: how far it was read, and what is waiting.
+struct Tail {
+    path: PathBuf,
+    /// Where the next read starts.
+    offset: u64,
+    /// True until the first line is dropped: a read that starts inside the
+    /// file starts inside a line.
+    skip_partial: bool,
+    /// Bytes after the last line end. Claude Code may be in the middle of a
+    /// write, so a line counts only when its end is on disk.
+    unfinished: Vec<u8>,
+    /// User messages that wait for their reply.
+    pending: Vec<Value>,
+}
+
+impl Tail {
+    fn new(path: PathBuf) -> Self {
+        let length = std::fs::metadata(&path).map_or(0, |meta| meta.len());
+        let offset = length.saturating_sub(TAIL_START_BYTES);
+        Self {
+            path,
+            offset,
+            skip_partial: offset > 0,
+            unfinished: Vec::new(),
+            pending: Vec::new(),
+        }
+    }
+
+    /// The replies written since the last read.
+    fn read(&mut self) -> Vec<Reply> {
+        let Ok(mut file) = File::open(&self.path) else {
+            return Vec::new();
+        };
+        if file.seek(SeekFrom::Start(self.offset)).is_err() {
+            return Vec::new();
+        }
+        let read = file.read_to_end(&mut self.unfinished).unwrap_or(0);
+        self.offset += read as u64;
+        let mut replies = Vec::new();
+        while let Some(end) = self.unfinished.iter().position(|&byte| byte == b'\n') {
+            let line: Vec<u8> = self.unfinished.drain(..=end).collect();
+            if std::mem::take(&mut self.skip_partial) {
+                continue;
+            }
+            if let Ok(value) = serde_json::from_slice::<Value>(&line) {
+                replies.extend(reply_of(&value, &mut self.pending));
+            }
+        }
+        replies
+    }
+}
+
 // -------------------------------------------------------------------- state
 
 /// One client of the API: a process, with the bytes of all its connections.
@@ -234,10 +365,12 @@ impl Session {
             human_count(self.received)
         );
         if let Some(transcript) = &self.recorded.transcript {
-            note.push_str(&format!(
-                "\n\nThe readable transcript is on disk (press o to open it):\n{}",
+            note = format!(
+                "(encrypted with TLS · about {} bytes received)\n\
+                 The turns below are read from the transcript on disk (press o to open it):\n{}",
+                human_count(self.received),
                 transcript.display()
-            ));
+            );
         }
         note
     }
@@ -287,6 +420,8 @@ fn identify(process: Option<&Process>, client: &str) -> (String, String) {
 pub(crate) struct ClaudeCode {
     flows: HashMap<String, TlsFlow>,
     sessions: HashMap<String, Session>,
+    /// The transcripts that are followed, by session id.
+    tails: HashMap<String, Tail>,
     /// The lookup thread. `None` until `connect`, and in tests.
     asks: Option<mpsc::Sender<Ask>>,
 }
@@ -364,11 +499,26 @@ impl ClaudeCode {
         if let Some(recorded) = owner.process.and_then(|process| process.recorded) {
             session.recorded = recorded;
         }
+        if let Some(path) = &session.recorded.transcript
+            && self.tails.get(&session.id).is_none_or(|tail| &tail.path != path)
+        {
+            self.tails.insert(session.id.clone(), Tail::new(path.clone()));
+        }
     }
 
     /// The transcript on disk of the session a chat shows.
     pub(crate) fn transcript(&self, chat_id: &str) -> Option<&Path> {
         self.sessions.get(chat_id)?.recorded.transcript.as_deref()
+    }
+
+    /// The replies the followed transcripts gained since the last call, with
+    /// the id of the session each belongs to.
+    pub(crate) fn read_transcripts(&mut self) -> Vec<(String, Vec<Reply>)> {
+        self.tails
+            .iter_mut()
+            .map(|(id, tail)| (id.clone(), tail.read()))
+            .filter(|(_, replies)| !replies.is_empty())
+            .collect()
     }
 
     /// Move a flow's waiting bytes to its session. `None` while the owner of

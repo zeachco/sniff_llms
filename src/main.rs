@@ -88,6 +88,9 @@ const REAP_INTERVAL: Duration = Duration::from_secs(2);
 /// sleeps the same length between rounds, so this only paces the UI thread.
 const LLAMA_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// How long the loop waits for input before redrawing.
+/// How often the transcripts of the Claude Code sessions are read for new
+/// lines.
+const TRANSCRIPT_INTERVAL: Duration = Duration::from_millis(500);
 const REDRAW_TICK: Duration = Duration::from_millis(33);
 
 /// The resolved capture request: which interfaces, with what elevation, and
@@ -197,12 +200,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut tui = setup_tui(&plan)?;
     let mut last_reap = Instant::now();
     let mut last_probe = Instant::now();
+    let mut last_transcripts = Instant::now();
     let result = loop {
         while let Ok(p) = tui.packets.try_recv() {
             tui.app.packet(p)
         }
         while let Ok(owner) = tui.owners.try_recv() {
             tui.app.encrypted_owner(owner);
+        }
+        if last_transcripts.elapsed() >= TRANSCRIPT_INTERVAL {
+            last_transcripts = Instant::now();
+            tui.app.follow_transcripts();
         }
         while let Ok(report) = tui.reports.try_recv() {
             tui.app.llamacpp.merge(report);

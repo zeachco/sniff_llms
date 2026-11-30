@@ -2360,3 +2360,69 @@ fn a_session_record_leads_to_the_transcript_on_disk() {
     assert!(text.contains("(press o to open it):\n/Users/me/.claude/projects/"), "{text}");
     assert_eq!(app.claudecode.transcript("claude-code-2694"), Some(transcript.as_path()));
 }
+
+#[test]
+fn a_followed_transcript_fills_the_chat_with_readable_turns() {
+    use crate::claudecode::Recorded;
+    use std::io::Write;
+    let path = std::env::temp_dir().join(format!("sniff-llms-tail-{}.jsonl", std::process::id()));
+    let mut file = std::fs::File::create(&path).unwrap();
+    let assistant = |block: Value, stop: &str| {
+        json!({"type": "assistant", "isSidechain": false, "message": {
+            "id": "msg_01", "model": "claude-fable-5-2", "content": [block],
+            "stop_reason": stop, "usage": {"input_tokens": 12, "output_tokens": 34}}})
+    };
+    let lines = [
+        json!({"type": "ai-title", "title": "ignored"}),
+        json!({"type": "user", "isSidechain": false, "message": {"role": "user", "content": "list the files"}}),
+        assistant(json!({"type": "thinking", "thinking": "I will run ls."}), "tool_use"),
+        assistant(json!({"type": "text", "text": "Let me look."}), "tool_use"),
+        assistant(json!({"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "ls"}}), "tool_use"),
+    ];
+    for line in &lines {
+        writeln!(file, "{line}").unwrap();
+    }
+
+    let mut app = App::new();
+    let client = "10.0.0.5:64876";
+    app.packet(tls_packet(API, client, 1000));
+    let mut owner = claude_owner(client, 2694);
+    owner.process.as_mut().unwrap().recorded = Some(Recorded {
+        name: None,
+        transcript: Some(path.clone()),
+    });
+    app.encrypted_owner(owner);
+    app.follow_transcripts();
+
+    let chat = &app.chats[0];
+    assert_eq!(chat.turns.len(), 2, "the wire turn, then one API response");
+    assert_eq!(chat.model, "claude-fable-5-2");
+    assert!(chat.turns[0].segments.is_empty(), "no estimate beside the real text");
+    let turn = chat.last();
+    assert_eq!(turn.id, "msg_01");
+    assert_eq!(turn.reasoning, "I will run ls.");
+    assert_eq!(turn.answer, "Let me look.");
+    assert_eq!(turn.tool_calls[0].name, "Bash");
+    assert_eq!(turn.finish.as_deref(), Some("tool_use"));
+    let text = render_chat(chat);
+    assert!(text.contains("[user]\nlist the files"), "{text}");
+    assert!(text.contains("Tokens: prompt 12 | completion 34"), "{text}");
+
+    // A line that is still being written waits for its end; the tool result
+    // then becomes the request of the next response.
+    let result = json!({"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_1", "content": "Cargo.toml"}]}});
+    let next = json!({"type": "assistant", "message": {"id": "msg_02",
+        "content": [{"type": "text", "text": "One file."}], "stop_reason": "end_turn"}});
+    let half = next.to_string();
+    write!(file, "{result}\n{}", &half[..20]).unwrap();
+    app.follow_transcripts();
+    assert_eq!(app.chats[0].turns.len(), 2, "half a line is not a line");
+    writeln!(file, "{}", &half[20..]).unwrap();
+    app.follow_transcripts();
+    let chat = &app.chats[0];
+    assert_eq!(chat.turns.len(), 3);
+    assert_eq!(chat.last().answer, "One file.");
+    assert!(render_chat(chat).contains("(result of toolu_1)\nCargo.toml"));
+    let _ = std::fs::remove_file(&path);
+}

@@ -25,6 +25,7 @@
 use crate::capture::command_stdout;
 use crate::json::str_field;
 use crate::addons::llamacpp::split_host_port;
+use crate::addons::{BYTES_PER_TOKEN, MAX_FLOWS, TLS_PORT, packet_bytes};
 use crate::text::human_count;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -38,32 +39,13 @@ use std::time::Duration;
 
 /// Host name of the API, as a TLS ClientHello carries it in clear text.
 const API_HOST: &str = "api.openai.com";
-/// The port the API answers on.
-const TLS_PORT: u16 = 443;
 /// How often the scan thread looks for codex processes.
 const SCAN_INTERVAL: Duration = Duration::from_millis(500);
 /// How much of an existing rollout is read when following starts: a long
 /// session has megabytes of history, and the end is what matters.
 const TAIL_START_BYTES: u64 = 256 * 1024;
-/// Received bytes that count as one output token. This is an estimate, not a
-/// measurement, for the same reason as in the Claude Code plugin.
-pub(crate) const BYTES_PER_TOKEN: u64 = 50;
-/// Characters per token, the same figure `Segment::tokens` divides by.
-const CHARS_PER_TOKEN: u64 = 4;
-/// A packet from the client at least this large is a new request, which ends
-/// the answer in progress. Smaller ones are window updates and pings.
-pub(crate) const REQUEST_MIN_BYTES: u64 = 1024;
-/// Encrypted flows remembered; later ones are not admitted.
-const MAX_FLOWS: usize = 2000;
 
 // ---------------------------------------------------------------- detection
-
-/// The bytes of a packet. A byte that is not text reaches us as one `.` or
-/// one U+FFFD (see `capture::decode_lines`), so characters count bytes better
-/// than the length of the string does.
-fn packet_bytes(payload: &str) -> usize {
-    payload.chars().count()
-}
 
 /// True for a TLS ClientHello that names the API host. A binary packet is
 /// mostly `.` and U+FFFD; a plain-text body that only mentions the host is not.
@@ -73,11 +55,6 @@ pub(crate) fn names_api_host(payload: &str) -> bool {
         .filter(|&c| c == '.' || c == char::REPLACEMENT_CHARACTER)
         .count();
     binary * 3 > packet_bytes(payload) && payload.contains(API_HOST)
-}
-
-/// The output characters that `bytes` of encrypted answer stand for.
-pub(crate) fn estimated_chars(bytes: u64) -> usize {
-    (bytes * CHARS_PER_TOKEN / BYTES_PER_TOKEN) as usize
 }
 
 /// True when the endpoint is on the local machine: loopback, private,

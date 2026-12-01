@@ -2183,8 +2183,9 @@ fn the_keymap_panel_grows_to_fit_the_help_text() {
 // ------------------------------------------------------------- claude code
 
 use crate::addons::claudecode::{
-    BYTES_PER_TOKEN, Owner, Process, is_api_address, lsof_pid, names_api_host,
+    Owner, Process, is_api_address, lsof_pid, names_api_host,
 };
+use crate::addons::BYTES_PER_TOKEN;
 
 const API: &str = "160.79.104.10:443";
 
@@ -2430,7 +2431,7 @@ fn a_followed_transcript_fills_the_chat_with_readable_turns() {
 // ------------------------------------------------------------------ codex
 
 use crate::addons::codex::{
-    BYTES_PER_TOKEN as CODEX_BYTES_PER_TOKEN, is_local as codex_is_local,
+    is_local as codex_is_local,
     names_api_host as names_codex_host, parse_listing, rollout_uuid, session_name,
 };
 
@@ -2532,7 +2533,7 @@ fn an_unreadable_codex_session_is_shown_by_its_bytes() {
     assert_eq!(chat.client.as_deref(), Some("Codex (pid 252195)"));
     assert_eq!(chat.backend.as_deref(), Some("openai"));
     // The ClientHello bytes count in the estimate, too.
-    let chars = (1500u64 + 278) * 4 / CODEX_BYTES_PER_TOKEN;
+    let chars = (1500u64 + 278) * 4 / BYTES_PER_TOKEN;
     assert_eq!(chat.out_tokens(), chars.div_ceil(4));
     let text = render_chat(chat);
     assert!(text.contains("encrypted with TLS"), "{text}");

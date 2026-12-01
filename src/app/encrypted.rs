@@ -5,7 +5,8 @@ use crate::app::App;
 use crate::chat::Chat;
 use crate::chat::turn::{SegKind, Turn};
 use crate::capture::resolve_binary;
-use crate::addons::claudecode::{Owner, REQUEST_MIN_BYTES, Reply, estimated_chars};
+use crate::addons::claudecode::{Owner, Reply};
+use crate::addons::{REQUEST_MIN_BYTES, estimated_chars};
 use crate::addons::codex::{Booked, Owner as CodexOwner, Reply as CodexReply};
 use crate::json::str_field;
 use serde_json::{Value, json};
@@ -112,15 +113,15 @@ impl App {
         turn.finish = Some(ENCRYPTED.into());
         turn.request = Some(Value::String(session.request_note()));
         turn.answer = session.answer_note();
-        if booked.sent >= crate::addons::codex::REQUEST_MIN_BYTES {
+        if booked.sent >= REQUEST_MIN_BYTES {
             turn.close_active();
         }
         // The difference of two totals, so the rounding of one packet is not
         // lost on every packet.
-        let before = crate::addons::codex::estimated_chars(session.received - booked.received);
+        let before = estimated_chars(session.received - booked.received);
         turn.push_chars(
             SegKind::Encrypted,
-            crate::addons::codex::estimated_chars(session.received) - before,
+            estimated_chars(session.received) - before,
         );
     }
 

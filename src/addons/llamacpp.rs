@@ -54,9 +54,6 @@ const BAR_MAX: usize = 12;
 
 const SPARK: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
-/// The key of a server's whole-slot history, which shares the map with the
-/// per-model histories. No model is named this.
-const SERVER_SLOTS: &str = "";
 /// The answer of a server that replied but is not llama.cpp. Replying this way
 /// is a verdict: the plugin stops asking that endpoint.
 pub(crate) const NOT_LLAMACPP: &str = "not a llama.cpp server";
@@ -520,8 +517,7 @@ pub(crate) struct Server {
     /// the next rounds: it is someone else's API. Staying denied is safe, since
     /// an endpoint does not change its software between polls.
     denied: bool,
-    /// Busy-slot samples per model name, newest last. `SERVER_SLOTS` holds the
-    /// sum over the models of this server.
+    /// Busy-slot samples per model name, newest last.
     history: HashMap<String, VecDeque<usize>>,
 }
 
@@ -619,15 +615,12 @@ impl LlamaCpp {
         server.denied = false;
         server.stale = false;
         server.error = None;
-        let mut over_models = 0usize;
         for model in &info.models {
             if !model.loaded || model.total == 0 {
                 continue;
             }
-            over_models += model.busy;
             push_sample(&mut server.history, &model.name, model.busy);
         }
-        push_sample(&mut server.history, SERVER_SLOTS, over_models);
         server.info = Some(info);
     }
 

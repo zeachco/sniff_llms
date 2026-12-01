@@ -3,7 +3,7 @@ use crate::capture::{requested_interfaces, resolve_binary};
 use crate::chat::Chat;
 use crate::chat::turn::SegKind;
 use crate::flow::CapturedRequest;
-use crate::llamacpp::{
+use crate::addons::llamacpp::{
     Info, LlamaCpp, NOT_LLAMACPP, Report, SlotModel, base_url, find, is_llamacpp, is_local,
     json_value, model_row, parse_models, parse_slots, probe, response_body, slot_bar, sparkline,
     split_host_port, url_encode,
@@ -2182,7 +2182,7 @@ fn the_keymap_panel_grows_to_fit_the_help_text() {
 
 // ------------------------------------------------------------- claude code
 
-use crate::claudecode::{
+use crate::addons::claudecode::{
     BYTES_PER_TOKEN, Owner, Process, is_api_address, lsof_pid, names_api_host,
 };
 
@@ -2333,7 +2333,7 @@ fn binary_ngrep_output_does_not_end_the_capture() {
 
 #[test]
 fn a_session_record_leads_to_the_transcript_on_disk() {
-    use crate::claudecode::{Recorded, recorded_session};
+    use crate::addons::claudecode::{Recorded, recorded_session};
     use std::path::{Path, PathBuf};
     let record = json!({
         "pid": 2694,
@@ -2363,7 +2363,7 @@ fn a_session_record_leads_to_the_transcript_on_disk() {
 
 #[test]
 fn a_followed_transcript_fills_the_chat_with_readable_turns() {
-    use crate::claudecode::Recorded;
+    use crate::addons::claudecode::Recorded;
     use std::io::Write;
     let path = std::env::temp_dir().join(format!("sniff-llms-tail-{}.jsonl", std::process::id()));
     let mut file = std::fs::File::create(&path).unwrap();
@@ -2425,4 +2425,210 @@ fn a_followed_transcript_fills_the_chat_with_readable_turns() {
     assert_eq!(chat.last().answer, "One file.");
     assert!(render_chat(chat).contains("(result of toolu_1)\nCargo.toml"));
     let _ = std::fs::remove_file(&path);
+}
+
+// ------------------------------------------------------------------ codex
+
+use crate::addons::codex::{
+    BYTES_PER_TOKEN as CODEX_BYTES_PER_TOKEN, is_local as codex_is_local,
+    names_api_host as names_codex_host, parse_listing, rollout_uuid, session_name,
+};
+
+/// A TLS ClientHello as `ngrep` prints it: dots for the low bytes, and the
+/// host name in clear text.
+fn hello_packet(src: &str, dst: &str) -> Packet {
+    Packet {
+        header: format!("T {src} -> {dst} [AP] #1"),
+        payload: format!("....{}api.openai.com{}", ".".repeat(60), ".".repeat(200)),
+    }
+}
+
+fn codex_owner(client: &str, pid: u32) -> crate::addons::codex::Owner {
+    let mut ends = [client.to_owned(), "104.18.32.47:443".to_owned()];
+    ends.sort();
+    crate::addons::codex::Owner {
+        pid,
+        rollouts: Vec::new(),
+        flows: vec![(ends.join(" <-> "), "104.18.32.47:443".to_owned())],
+    }
+}
+
+#[test]
+fn recognizes_the_openai_api_by_client_hello_only() {
+    let hello = hello_packet("10.0.0.5:64876", "104.18.32.47:443");
+    assert!(names_codex_host(&hello.payload));
+    let chatter = r#"{"messages":[{"role":"user","content":"what is api.openai.com?"}]}"#;
+    assert!(!names_codex_host(chatter), "plain text that mentions the host");
+}
+
+#[test]
+fn a_remote_end_is_the_only_end_that_is_not_local() {
+    assert!(codex_is_local("127.0.0.1:443"), "loopback");
+    assert!(codex_is_local("[::1]:45032"), "IPv6 loopback with brackets");
+    assert!(codex_is_local("10.0.0.62:54321"), "private");
+    assert!(codex_is_local("192.168.1.10:443"), "private");
+    assert!(codex_is_local("169.254.10.10:443"), "link-local");
+    assert!(codex_is_local("fe80::1%eth0:443"), "IPv6 link-local");
+    assert!(codex_is_local("fd12:3456::1:443"), "ULA");
+    assert!(!codex_is_local("104.18.32.47:443"), "public");
+    assert!(!codex_is_local("2606:4700:7::f3:443"), "public IPv6");
+}
+
+#[test]
+fn the_session_id_is_the_last_group_of_the_rollout_file_name() {
+    let path = std::path::Path::new(
+        "/x/rollout-2026-11-30T23-10-47-01a22fcc-4c10-74d3-93da-4e5d1e01b6aa.jsonl",
+    );
+    assert_eq!(rollout_uuid(path), Some("01a22fcc-4c10-74d3-93da-4e5d1e01b6aa".into()));
+    assert_eq!(rollout_uuid(std::path::Path::new("/x/rollout-short.jsonl")), None);
+    assert_eq!(rollout_uuid(std::path::Path::new("/x/notes.jsonl")), None);
+}
+
+#[test]
+fn the_scan_listing_yields_rollouts_and_api_connections() {
+    let listed = "COMMAND   PID  USER   FD     TYPE             DEVICE  SIZE/OFF      NODE NAME\n\
+codex 252195 olivier  cwd    DIR                8,1       103         2 /home/olivier\n\
+codex 252195 olivier   13u   REG  8,1  540047  1234567 /home/olivier/.codex/sessions/2026-11-30/rollout-2026-11-30T23-10-47-01a22fcc-4c10-74d3-93da-4e5d1e01b6aa.jsonl\n\
+codex 252195 olivier    9u   IPv4  1234567      0t0         10 TCP 10.0.0.62:54321->104.18.32.47:443 (ESTABLISHED)\n\
+codex 252195 olivier    8u   IPv6  1234568      0t0         11 TCP [::1]:45032->[::1]:39154 (ESTABLISHED)\n\
+codex 1709435 olivier    7u   IPv4  1234569      0t0         12 TCP 10.0.0.62:50000->104.18.32.47:8080 (ESTABLISHED)\n\
+other  999 olivier    1u   REG  8,1  10         3 /tmp/x\n";
+    let owners = parse_listing(listed);
+    assert!(owners.iter().all(|o| o.pid == 252195 || o.pid == 1709435), "only codex processes");
+    let server = owners.iter().find(|o| o.pid == 252195).unwrap();
+    assert_eq!(server.rollouts.len(), 1);
+    assert!(server.rollouts[0].to_string_lossy().ends_with("01a22fcc-4c10-74d3-93da-4e5d1e01b6aa.jsonl"));
+    assert_eq!(
+        server.flows,
+        vec![(
+            "10.0.0.62:54321 <-> 104.18.32.47:443".to_owned(),
+            "104.18.32.47:443".to_owned()
+        )],
+    );
+    assert!(
+        owners.iter().all(|o| o.flows.iter().all(|(key, _)| !key.contains("::1"))),
+        "the loopback connection is not API traffic"
+    );
+    assert!(
+        owners.iter().all(|o| o.flows.iter().all(|(key, _)| !key.contains(":8080"))),
+        "only the TLS port counts"
+    );
+}
+
+#[test]
+fn an_unreadable_codex_session_is_shown_by_its_bytes() {
+    let mut app = App::new();
+    let client = "10.0.0.5:64876";
+    let api = "104.18.32.47:443";
+    let hello = hello_packet(client, api);
+    app.packet(hello);
+    assert!(app.chats.is_empty(), "no session until the scan finds one");
+    app.codex_scan(vec![codex_owner(client, 252195)]);
+    app.packet(tls_packet(api, client, 1500));
+    app.codex_scan(Vec::new());
+    assert_eq!(app.chats.len(), 1);
+    let chat = &app.chats[0];
+    assert_eq!(chat.id(), "codex-252195");
+    assert_eq!(chat.client.as_deref(), Some("Codex (pid 252195)"));
+    assert_eq!(chat.backend.as_deref(), Some("openai"));
+    // The ClientHello bytes count in the estimate, too.
+    let chars = (1500u64 + 278) * 4 / CODEX_BYTES_PER_TOKEN;
+    assert_eq!(chat.out_tokens(), chars.div_ceil(4));
+    let text = render_chat(chat);
+    assert!(text.contains("encrypted with TLS"), "{text}");
+    assert!(text.contains("bytes received"), "{text}");
+}
+
+#[test]
+fn a_readable_rollout_fills_the_chat_with_turns() {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(format!("sniff-llms-codex-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path =
+        dir.join("rollout-2026-11-30T23-10-47-01a22fcc-4c10-74d3-93da-4e5d1e01b6aa.jsonl");
+    let mut file = std::fs::File::create(&path).unwrap();
+    let lines = [
+        json!({"type": "session_meta", "payload": {"id": "01a22fcc-4c10-74d3-93da-4e5d1e01b6aa", "cwd": "/tmp/x", "originator": "codex-tui"}}),
+        json!({"type": "event_msg", "payload": {"type": "thread_settings_applied", "thread_settings": {"model": "gpt-6-luna"}}}),
+        json!({"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "UserMessage", "content": [{"type": "text", "text": "remove the analytics entry"}]}}}),
+        json!({"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Done, removed."}]}}),
+        json!({"type": "token_usage_record", "payload": {"response_id": "resp_1", "usage": {"input_tokens": 10, "output_tokens": 5}}}),
+        json!({"type": "response_item", "payload": {"type": "custom_tool_call", "call_id": "call_1", "name": "exec", "input": "ls"}}),
+        json!({"type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": "call_1", "output": [{"type": "input_text", "text": "Cargo.toml"}]}}),
+        json!({"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "One file."}]}}),
+        json!({"type": "token_usage_record", "payload": {"response_id": "resp_2", "usage": {"input_tokens": 20, "output_tokens": 8}}}),
+    ];
+    for line in &lines {
+        writeln!(file, "{line}").unwrap();
+    }
+
+    let owner = crate::addons::codex::Owner { pid: 252195, rollouts: vec![path.clone()], flows: Vec::new() };
+    let mut app = App::new();
+    app.codex_scan(vec![owner]);
+    app.follow_transcripts();
+
+    let chat = &app.chats[0];
+    assert_eq!(chat.id(), "codex-01a22fcc-4c10-74d3-93da-4e5d1e01b6aa");
+    assert_eq!(chat.model, "gpt-6-luna");
+    assert_eq!(chat.turns.len(), 3, "the note turn, then two responses");
+    assert_eq!(chat.turns[1].id, "resp_1");
+    assert_eq!(chat.turns[1].answer, "Done, removed.");
+    assert_eq!(chat.turns[2].answer, "One file.");
+    assert_eq!(chat.turns[2].tool_calls[0].name, "exec");
+    assert_eq!(app.codex.transcript(chat.id()), Some(path.as_path()));
+    let text = render_chat(chat);
+    assert!(text.contains("[user]\nremove the analytics entry"), "{text}");
+    assert!(text.contains("(result of call_1)\nCargo.toml"), "{text}");
+    assert!(text.contains("Tokens: prompt 20 | completion 8"), "{text}");
+    assert!(text.contains("rollout on disk"), "{text}");
+
+    // A line that is still being written waits for its end; then the new
+    // response opens a new turn.
+    let next = json!({"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Second pass done."}]}});
+    let usage = json!({"type": "token_usage_record", "payload": {"response_id": "resp_3", "usage": {"input_tokens": 2, "output_tokens": 2}}});
+    let half = usage.to_string();
+    writeln!(file, "{next}").unwrap();
+    write!(file, "{}", &half[..20]).unwrap();
+    app.follow_transcripts();
+    assert_eq!(app.chats[0].turns.len(), 3, "half a line is not a line");
+    writeln!(file, "{}", &half[20..]).unwrap();
+    app.follow_transcripts();
+    assert_eq!(app.chats[0].turns.len(), 4);
+    assert_eq!(app.chats[0].last().answer, "Second pass done.");
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn context_plumbing_in_a_rollout_is_not_shown_as_a_prompt() {
+    use crate::addons::codex::reply_of;
+    let mut pending = Vec::new();
+    let mut current = Vec::new();
+    let mut model = None;
+    let context = json!({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context>...</environment_context>"}]}});
+    assert!(reply_of(&context, &mut pending, &mut current, &mut model).is_none());
+    assert!(pending.is_empty(), "developer and user context is plumbing");
+    assert!(current.is_empty(), "the user's own words come from the event");
+    let prompt = json!({"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "UserMessage", "content": [{"type": "text", "text": "hi"}]}}});
+    assert!(reply_of(&prompt, &mut pending, &mut current, &mut model).is_none());
+    assert_eq!(pending.len(), 1);
+    let usage = json!({"type": "token_usage_record", "payload": {"response_id": "resp_1", "usage": {"input_tokens": 1, "output_tokens": 1}}});
+    let reply = reply_of(&usage, &mut pending, &mut current, &mut model).unwrap();
+    assert_eq!(reply.id, "resp_1");
+    assert_eq!(reply.request.len(), 1);
+    assert_eq!(reply.content, Vec::<serde_json::Value>::new());
+}
+
+#[test]
+fn the_session_index_names_the_session() {
+    let dir = std::env::temp_dir().join(format!("sniff-llms-codex-name-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let index = json!({"id": "01a22fcc-4c10", "thread_name": "fix the lint errors"});
+    let other = json!({"id": "01a22fff-9999", "thread_name": "nope"});
+    std::fs::write(dir.join("session_index.jsonl"), format!("{index}\n{other}\n")).unwrap();
+    assert_eq!(session_name("01a22fcc-4c10", &dir), Some("fix the lint errors".into()));
+    assert_eq!(session_name("01a22fff-9999", &dir), Some("nope".into()));
+    assert_eq!(session_name("missing", &dir), None);
+    assert_eq!(session_name("01a22fcc-4c10", &dir.join("nowhere")), None);
+    let _ = std::fs::remove_dir_all(&dir);
 }

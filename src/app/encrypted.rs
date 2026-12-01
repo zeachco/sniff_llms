@@ -5,7 +5,8 @@ use crate::app::App;
 use crate::chat::Chat;
 use crate::chat::turn::{SegKind, Turn};
 use crate::capture::resolve_binary;
-use crate::claudecode::{Owner, REQUEST_MIN_BYTES, Reply, estimated_chars};
+use crate::addons::claudecode::{Owner, REQUEST_MIN_BYTES, Reply, estimated_chars};
+use crate::addons::codex::{Booked, Owner as CodexOwner, Reply as CodexReply};
 use crate::json::str_field;
 use serde_json::{Value, json};
 use std::process::{Command, Stdio};
@@ -25,6 +26,102 @@ impl App {
         }
         self.book_encrypted(key);
         true
+    }
+
+    /// Hand a packet to the Codex plugin. True when the packet was on a
+    /// connection to the OpenAI API, which ends its handling. A flow already
+    /// admitted as readable LLM traffic is left to the normal path.
+    pub(crate) fn codex_packet(&mut self, key: &str, src: &str, dst: &str, payload: &str) -> bool {
+        if self.flows.contains_key(key) || !self.codex.packet(key, src, dst, payload) {
+            return false;
+        }
+        true
+    }
+
+    /// The scan thread found the codex processes and their rollout files and
+    /// connections: open a chat for every session, and put the bytes of the
+    /// unreadable sessions on their chats.
+    pub(crate) fn codex_scan(&mut self, owners: Vec<CodexOwner>) {
+        self.codex.resolve(owners);
+        for session in self.codex.sessions() {
+            self.open_codex_session(&session);
+        }
+        for booked in self.codex.settle() {
+            self.book_codex(booked);
+        }
+    }
+
+    /// The chat of a Codex session, opened on first sight. A session whose
+    /// rollout is readable shows that file in the first turn; the others are
+    /// the encrypted ones.
+    fn open_codex_session(&mut self, session: &crate::addons::codex::Session) {
+        if self.ignored.contains(&session.id) || self.index_of(&session.id).is_some() {
+            return;
+        }
+        let model = if session.rollout.is_some() { String::new() } else { ENCRYPTED.to_owned() };
+        let mut chat = Chat::new(
+            session.id.clone(),
+            None,
+            model,
+            String::new(),
+            session.server.clone(),
+            None,
+            Some(session.client.clone()),
+        );
+        chat.backend = Some("openai".into());
+        chat.name = session.name.clone();
+        chat.turns
+            .last_mut()
+            .expect("a chat always has a turn")
+            .request = Some(Value::String(session.first_turn_note()));
+        self.place_chat(chat, None);
+    }
+
+    /// Put the flow's new bytes on the chat of an unreadable Codex session,
+    /// opening the chat when it is the first traffic of that session.
+    fn book_codex(&mut self, booked: Booked) {
+        if booked.session.rollout.is_some() {
+            return; // the rollout's text is the session's content
+        }
+        let session = &booked.session;
+        if self.ignored.contains(&session.id) {
+            return;
+        }
+        let index = match self.index_of(&session.id) {
+            Some(index) => index,
+            None => {
+                let mut chat = Chat::new(
+                    session.id.clone(),
+                    None,
+                    ENCRYPTED.into(),
+                    booked.key.clone(),
+                    session.server.clone(),
+                    None,
+                    Some(session.client.clone()),
+                );
+                chat.backend = Some("openai".into());
+                chat.name = session.name.clone();
+                self.place_chat(chat, None)
+            }
+        };
+        let chat = &mut self.chats[index];
+        chat.last_activity = Instant::now();
+        let turn = &mut chat.turns[0];
+        turn.chunks += 1;
+        // A finish reason, so the chat counts as running only while bytes move.
+        turn.finish = Some(ENCRYPTED.into());
+        turn.request = Some(Value::String(session.request_note()));
+        turn.answer = session.answer_note();
+        if booked.sent >= crate::addons::codex::REQUEST_MIN_BYTES {
+            turn.close_active();
+        }
+        // The difference of two totals, so the rounding of one packet is not
+        // lost on every packet.
+        let before = crate::addons::codex::estimated_chars(session.received - booked.received);
+        turn.push_chars(
+            SegKind::Encrypted,
+            crate::addons::codex::estimated_chars(session.received) - before,
+        );
     }
 
     /// The lookup thread found (or did not find) the process behind a flow.
@@ -96,6 +193,16 @@ impl App {
                 apply_reply(chat, reply);
             }
         }
+        for (id, replies) in self.codex.read_transcripts() {
+            let Some(index) = self.index_of(&id) else {
+                continue; // closed by the user
+            };
+            let chat = &mut self.chats[index];
+            chat.last_activity = Instant::now();
+            for reply in replies {
+                apply_codex_reply(chat, reply);
+            }
+        }
     }
 
     /// Open the transcript Claude Code keeps on disk for the selected chat, in
@@ -104,7 +211,11 @@ impl App {
         let transcript = self
             .chats
             .get(self.selected)
-            .and_then(|chat| self.claudecode.transcript(chat.id()));
+            .and_then(|chat| {
+                self.claudecode
+                    .transcript(chat.id())
+                    .or_else(|| self.codex.transcript(chat.id()))
+            });
         let Some(path) = transcript else {
             self.status = "no transcript on disk for this chat".into();
             return;
@@ -129,6 +240,65 @@ impl App {
             None => format!("`{opener}` not found; the transcript is {}", path.display()),
         };
     }
+}
+
+/// Add one response read from a Codex rollout to its turn, opening the turn
+/// when the response starts a new API response.
+fn apply_codex_reply(chat: &mut Chat, reply: CodexReply) {
+    if chat.last().id != reply.id {
+        let request = json!({ "messages": reply.request });
+        chat.turns.push(Turn::new(reply.id, Some(request)));
+    }
+    if let Some(model) = reply.model {
+        chat.model = model;
+    }
+    let turn = chat.turns.last_mut().expect("a chat always has a turn");
+    turn.chunks += 1;
+    for block in &reply.content {
+        match str_field(block, "type") {
+            Some("message") => {
+                if let Some(items) = block.get("content").and_then(Value::as_array) {
+                    for item in items {
+                        if str_field(item, "type") == Some("output_text") {
+                            turn.append_block(
+                                SegKind::Answer,
+                                str_field(item, "text").unwrap_or(""),
+                            );
+                        }
+                    }
+                }
+            }
+            Some("reasoning") => {
+                if let Some(summaries) = block.get("summary").and_then(Value::as_array) {
+                    for summary in summaries {
+                        let text = summary
+                            .as_str()
+                            .map(str::to_owned)
+                            .or_else(|| str_field(summary, "text").map(str::to_owned))
+                            .unwrap_or_default();
+                        if !text.is_empty() {
+                            turn.append_block(SegKind::Thinking, &text);
+                        }
+                    }
+                }
+            }
+            Some("custom_tool_call") | Some("function_call") => {
+                turn.append_tool_call(
+                    str_field(block, "call_id").unwrap_or_default(),
+                    str_field(block, "name").unwrap_or_default(),
+                    str_field(block, "input")
+                        .or_else(|| str_field(block, "arguments"))
+                        .map(str::to_owned)
+                        .unwrap_or_default(),
+                );
+            }
+            _ => {}
+        }
+    }
+    if reply.usage.is_some() {
+        turn.usage = reply.usage;
+    }
+    turn.close_active();
 }
 
 /// Add one transcript line of the model to its turn, opening the turn when the

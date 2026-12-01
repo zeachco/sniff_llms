@@ -73,6 +73,9 @@ impl App {
         if self.encrypted_packet(&key, src, dst, &packet.payload) {
             return;
         }
+        if self.codex_packet(&key, src, dst, &packet.payload) {
+            return;
+        }
         let framed = framed_direction(&packet.payload);
         let Some(direction) = self.resolve_direction(&key, src, dst, &packet.payload, framed)
         else {

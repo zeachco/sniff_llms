@@ -155,9 +155,34 @@ content, and it does not try to. It still shows each session as a tab:
 - A tab that has a transcript counts the tokens of the real text. Only a tab
   without a transcript uses the estimate below.
 - The token counts and the token rate of these tabs are estimates: 50 received
-  bytes count as one token (`BYTES_PER_TOKEN` in `src/claudecode.rs`). The real
+  bytes count as one token (`BYTES_PER_TOKEN` in `src/addons/claudecode.rs`). The real
   figure depends on compression, thinking blocks and tool calls, so the estimate
   can be wrong by a factor of two or three.
+
+## Codex
+
+Codex talks to `api.openai.com` over TLS. The traffic is encrypted, but OpenAI
+sits behind a CDN without a stable published address range, so the sniffer
+identifies it two other ways:
+
+- The TLS ClientHello names `api.openai.com` in clear text in its binary body.
+- A background `lsof` scan (every 500 ms, on its own thread) finds the codex
+  processes and the established connections they keep to a remote server on
+  port 443.
+
+When the scan sees a rollout file the process holds open —
+`~/.codex/sessions/YYYY/MM/DD/rollout-<timestamp>-<session id>.jsonl` — the
+session is readable, and the tab is named `codex-<session id>`, taking its
+label from the session's `thread_name` in `~/.codex/session_index.jsonl`. The
+sniffer follows that file like `tail -f`: each API response, closed by a
+token-usage record, becomes a turn with its prompt, thinking, text and tool
+calls. It starts with the last 256 kB of the file. Press `o` to open the whole
+file in the text editor, and the token counts are the real ones from the
+records.
+
+A codex process with no rollout yet (just started, or the file is not visible)
+gets an encrypted tab named `codex-<pid>` that shows the bytes sent and
+received, with the same token estimate as the Claude Code tabs.
 
 ## The header
 

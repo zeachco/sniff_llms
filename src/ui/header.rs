@@ -5,7 +5,7 @@
 //! push the tab bar down and make the layout jump on every new chat.
 
 use crate::app::App;
-use crate::llamacpp::{slot_bar, sparkline};
+use crate::addons::llamacpp::{slot_bar, sparkline};
 use crate::rate::format_rate;
 use crate::style::{CYAN, DIM, GREEN, YELLOW};
 use crate::text::human_count;

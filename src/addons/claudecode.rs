@@ -23,7 +23,7 @@
 //! arrives wait in the flow and are booked when the owner is known.
 
 use crate::capture::command_stdout;
-use crate::llamacpp::split_host_port;
+use crate::addons::llamacpp::split_host_port;
 use crate::json::str_field;
 use crate::text::human_count;
 use serde_json::Value;

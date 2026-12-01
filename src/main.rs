@@ -1,11 +1,10 @@
+mod addons;
 mod app;
 mod capture;
 mod chat;
-mod claudecode;
 mod flow;
 mod input;
 mod json;
-mod llamacpp;
 mod namer;
 mod rate;
 mod style;
@@ -16,13 +15,13 @@ mod ui;
 mod wire;
 
 use crate::app::App;
-use crate::claudecode::Owner;
+use crate::addons::claudecode::Owner;
 use crate::capture::{
     Elevation, check_interfaces, choose_elevation, default_interfaces, reap,
     requested_interfaces, resolve_binary, start_capture,
 };
 use crate::input::handle_event;
-use crate::llamacpp::Report;
+use crate::addons::llamacpp::Report;
 use crate::namer::NameResult;
 use crate::ui::draw;
 use crate::wire::Packet;
@@ -115,6 +114,7 @@ struct Tui {
     probe_tx: mpsc::Sender<Vec<String>>,
     reports: mpsc::Receiver<Report>,
     owners: mpsc::Receiver<Owner>,
+    codex_owners: mpsc::Receiver<Vec<addons::codex::Owner>>,
 }
 
 /// Parse the arguments and check the interfaces. `None` means the user asked
@@ -160,13 +160,17 @@ fn setup_tui(plan: &Plan) -> Result<Tui, Box<dyn std::error::Error>> {
     // answer must not stall the redraw loop.
     let (probe_tx, probe_rx) = mpsc::channel::<Vec<String>>();
     let (report_tx, report_rx) = mpsc::channel::<Report>();
-    llamacpp::spawn(probe_rx, report_tx);
+    addons::llamacpp::spawn(probe_rx, report_tx);
     // The Claude Code plugin asks the OS who owns a connection, also on its
     // own thread.
     let (ask_tx, ask_rx) = mpsc::channel();
     let (owner_tx, owner_rx) = mpsc::channel::<Owner>();
-    claudecode::spawn(ask_rx, owner_tx);
+    addons::claudecode::spawn(ask_rx, owner_tx);
     app.claudecode.connect(ask_tx);
+    // The Codex plugin scans for codex processes on its own thread, like the
+    // llama.cpp poller.
+    let (codex_tx, codex_rx) = mpsc::channel::<Vec<addons::codex::Owner>>();
+    addons::codex::spawn(codex_tx);
     Ok(Tui {
         terminal,
         app,
@@ -178,6 +182,7 @@ fn setup_tui(plan: &Plan) -> Result<Tui, Box<dyn std::error::Error>> {
         probe_tx,
         reports: report_rx,
         owners: owner_rx,
+        codex_owners: codex_rx,
     })
 }
 
@@ -207,6 +212,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         while let Ok(owner) = tui.owners.try_recv() {
             tui.app.encrypted_owner(owner);
+        }
+        while let Ok(scan) = tui.codex_owners.try_recv() {
+            tui.app.codex_scan(scan);
         }
         if last_transcripts.elapsed() >= TRANSCRIPT_INTERVAL {
             last_transcripts = Instant::now();

@@ -7,9 +7,10 @@ mod tabs;
 mod threading;
 
 use crate::chat::Chat;
-use crate::claudecode::ClaudeCode;
+use crate::addons::claudecode::ClaudeCode;
+use crate::addons::codex::Codex;
 use crate::flow::Flow;
-use crate::llamacpp::LlamaCpp;
+use crate::addons::llamacpp::LlamaCpp;
 use crate::rate::Meter;
 use ratatui::layout::Rect;
 use std::collections::{HashMap, HashSet};
@@ -91,6 +92,9 @@ pub(crate) struct App {
     /// The Claude Code plugin: the encrypted sessions with the Anthropic API,
     /// their owning processes and their byte counts.
     pub(crate) claudecode: ClaudeCode,
+    /// The Codex plugin: the OpenAI sessions, their owning processes and
+    /// their rollout files on disk.
+    pub(crate) codex: Codex,
 }
 
 impl App {
@@ -116,6 +120,7 @@ impl App {
             server_rates: HashMap::new(),
             llamacpp: LlamaCpp::default(),
             claudecode: ClaudeCode::default(),
+            codex: Codex::default(),
         }
     }
     /// Index of the chat whose first turn has this id.

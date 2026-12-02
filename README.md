@@ -90,7 +90,8 @@ dropping them. When a router backend leg wins a response id, request metadata
 from the mirrored client leg (including the declared thread id) is adopted
 without appending the stream twice.
 
-Keys: `Left/Right` switch chats, `n` jumps to the next running chat, `Up/Down`
+Keys: `Left/Right` switch chats, `/` filters the tabs (see below), `n` jumps
+to the next running chat, `Up/Down`
 scroll, `Home`/`PgUp`/`PgDn` jump to the top or page the body, `End` resumes
 following, `x` closes and forgets a chat, `X` closes every finished chat at
 once, `m` merges the selected chat into the previous one as a continuation,
@@ -105,6 +106,14 @@ Tabs are also selected by a click, the wheel scrolls the body or the timeline
 under the pointer, and a click on a timeline row jumps the body to that
 segment. When the body is scrolled away from the stream its title shows
 `paused` until `End` resumes following.
+
+`/` opens the filter prompt. The tab bar then shows only the chats whose name,
+id, model, client or backend contains the text. Case is ignored. With more
+than one word, a chat must contain each word: `anthropic ped-14883` keeps the
+Anthropic chats that have `ped-14883` in their name. The tab bar narrows while
+you type. `Enter` keeps the filter and closes the prompt, `Esc` removes the
+filter. While a filter is set, `Left/Right`, `n` and `X` work on the visible
+chats only.
 
 The left column is a timeline of the selected chat: one entry per generated
 run of **thinking**, **answer**, or **tool** call, in generation order. Each

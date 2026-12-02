@@ -123,6 +123,7 @@ impl App {
     }
     /// Jump to the next chat that is still running, wrapping around, so a busy
     /// tab bar does not need a manual sweep for the one live conversation.
+    /// Chats the filter hides are skipped.
     pub(crate) fn next_running(&mut self) {
         let n = self.chats.len();
         if n == 0 {
@@ -132,7 +133,7 @@ impl App {
         let mut i = self.selected;
         loop {
             i = (i + 1) % n;
-            if self.chats[i].is_running() {
+            if self.chats[i].is_running() && self.chats[i].matches(&self.filter) {
                 self.selected = i;
                 self.status = format!("jumped to running {}", self.chats[i].id());
                 return;
@@ -197,7 +198,8 @@ impl App {
         }
         self.status = format!("closed and forgot {closed_id}");
     }
-    /// Close every finished chat and keep the running ones. Each drop goes
+    /// Close every finished chat and keep the running ones. Chats the filter
+    /// hides are kept too: the user cannot see what would go. Each drop goes
     /// through `close_at`, so a cleaned chat is still forgotten by id, its flow
     /// buffers are released, and its subagent tabs are reparented instead of
     /// vanishing with it. Reverse order keeps the collected indices valid.
@@ -206,7 +208,7 @@ impl App {
             .chats
             .iter()
             .enumerate()
-            .filter(|(_, chat)| !chat.is_running())
+            .filter(|(_, chat)| !chat.is_running() && chat.matches(&self.filter))
             .map(|(index, _)| index)
             .rev()
             .collect();
@@ -221,8 +223,9 @@ impl App {
         self.status = format!(
             "cleaned {cleaned} finished chat{} · {} running",
             if cleaned == 1 { "" } else { "s" },
-            self.chats.len()
+            self.chats.iter().filter(|chat| chat.is_running()).count()
         );
+        self.select_visible();
     }
     pub(crate) fn dump(&mut self) {
         let Some(chat) = self.chats.get(self.selected) else {

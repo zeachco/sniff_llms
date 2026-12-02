@@ -20,7 +20,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 
 /// The keymap shown by the `?` panel; one wrap-friendly line.
-const HELP_TEXT: &str = " ←/→ chat · n next running · ↑/↓ scroll · PgUp/PgDn page · Home top · End follow · wheel body or timeline · click a tab or timeline row · x close · X clean finished · m merge into left · g group · u ungroup · t requests on/off · s llama.cpp slots on/off · d dump · o open transcript · a auto-clean · r rename · R ai-name · ? help · q quit ";
+const HELP_TEXT: &str = " ←/→ chat · / filter · n next running · ↑/↓ scroll · PgUp/PgDn page · Home top · End follow · wheel body or timeline · click a tab or timeline row · x close · X clean finished · m merge into left · g group · u ungroup · t requests on/off · s llama.cpp slots on/off · d dump · o open transcript · a auto-clean · r rename · R ai-name · ? help · q quit ";
 
 impl SegKind {
     fn color(self) -> Color {
@@ -78,13 +78,14 @@ pub(crate) fn draw(frame: &mut ratatui::Frame, app: &mut App) {
     render_footer(frame, app, areas[3]);
 }
 
-/// The tab bar: one item per chat, its line and hitboxes recorded for mouse
-/// events, and the bordered block that renders it.
+/// The tab bar: one item per chat the filter keeps, its line and hitboxes
+/// recorded for mouse events, and the bordered block that renders it.
 fn render_tab_bar(frame: &mut ratatui::Frame, app: &mut App, area: Rect) {
-    let items: Vec<(String, Style)> = app
-        .chats
+    let visible = app.visible();
+    let items: Vec<(String, Style)> = visible
         .iter()
-        .map(|c| {
+        .map(|&index| {
+            let c = &app.chats[index];
             // Tab color tracks the last generated thing: orange for a tool
             // call, gray for thinking, white for an answer.
             let marker = if c.finish().is_none() { "●" } else { "✓" };
@@ -100,11 +101,16 @@ fn render_tab_bar(frame: &mut ratatui::Frame, app: &mut App, area: Rect) {
             )
         })
         .collect();
-    let (tab_line, tab_hits) = build_tab_line(
-        &items,
-        app.selected,
-        area.width.saturating_sub(BORDER_CELLS) as usize,
-    );
+    let width = area.width.saturating_sub(BORDER_CELLS) as usize;
+    // The input handler keeps the selection on a visible chat. A chat that
+    // arrives or changes between two keys can still leave it hidden for a
+    // frame; the bar then starts at the first tab.
+    let selected = visible.iter().position(|&index| index == app.selected);
+    let (tab_line, tab_hits) = if items.is_empty() && !app.chats.is_empty() {
+        (Line::from(" no chat matches the filter "), vec![])
+    } else {
+        build_tab_line(&items, selected.unwrap_or(0), width)
+    };
     app.tab_area = area;
     app.tab_hits = tab_hits
         .into_iter()
@@ -113,13 +119,23 @@ fn render_tab_bar(frame: &mut ratatui::Frame, app: &mut App, area: Rect) {
             (
                 start as u16 + area.x + 1,
                 end as u16 + area.x + 1,
-                index,
+                visible[index],
             )
         })
         .collect();
     // The running count lives in the header, above this bar.
+    let title = if app.filter.trim().is_empty() {
+        " llama.cpp conversations ".to_owned()
+    } else {
+        format!(
+            " llama.cpp conversations · filter: {} · {}/{} ",
+            app.filter.trim(),
+            visible.len(),
+            app.chats.len()
+        )
+    };
     frame.render_widget(
-        Paragraph::new(tab_line).block(Block::bordered().title(" llama.cpp conversations ")),
+        Paragraph::new(tab_line).block(Block::bordered().title(title)),
         area,
     );
 }
@@ -252,7 +268,7 @@ fn body_title(c: &Chat) -> Line<'static> {
 }
 
 /// Rows the keymap panel needs at this width. The help text is one long line
-/// that wraps, so a narrow terminal needs more rows for it. Six at most: below
+/// that wraps, so a narrow terminal needs more rows for it. Seven at most: below
 /// that the tail of the keymap is clipped rather than squeezing the body away.
 /// Rows the bordered tab bar block always takes.
 const TAB_BAR_ROWS: u16 = 3;
@@ -262,7 +278,7 @@ const STATUS_ROWS: u16 = 1;
 /// minimum, so the tail of the keymap is clipped.
 const HELP_MIN_WIDTH: usize = 20;
 /// Most rows the keymap panel may take; beyond that the body would starve.
-const HELP_MAX_ROWS: usize = 6;
+const HELP_MAX_ROWS: usize = 7;
 /// Fewest rows the keymap panel takes, even for a wide terminal.
 const HELP_MIN_ROWS: usize = 2;
 
@@ -285,8 +301,8 @@ fn help_rows(width: u16) -> u16 {
     u16::try_from(clamped).unwrap_or(HELP_MAX_ROWS as u16)
 }
 
-/// The footer: the rename editor when active, the keymap while the help is
-/// open, the status message otherwise. The message gets the whole width when
+/// The footer: the rename editor or the filter prompt when active, the keymap
+/// while the help is open, the status message otherwise. The message gets the whole width when
 /// the help is closed, so long paths and ids are not truncated on narrow
 /// terminals; when the help is open the footer grows to `help_rows` rows.
 pub(crate) fn status_bar(app: &App, width: u16) -> Text<'static> {
@@ -300,6 +316,18 @@ pub(crate) fn status_bar(app: &App, width: u16) -> Text<'static> {
             ),
             Span::raw(format!(" {buf} ")),
             Span::styled("│ Enter=save  Esc=cancel", DIM),
+        ]));
+    }
+    if app.filter_edit {
+        return Text::from(Line::from(vec![
+            Span::styled(
+                " filter ",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(format!(" {} ", app.filter)),
+            Span::styled("│ name, id, model, client or backend · Enter=keep  Esc=clear", DIM),
         ]));
     }
     if app.help {

@@ -344,6 +344,98 @@ fn next_running_jumps_to_the_next_live_chat_and_wraps() {
     assert_eq!(app.chats[app.selected].id(), "live", "must wrap around");
 }
 
+/// Three chats for the filter tests: two on Anthropic, one local.
+fn app_with_three_backends() -> App {
+    let mut app = App::new();
+    for (flow, id) in [("f1", "claude-code-16599"), ("f2", "chatcmpl-local"), ("f3", "claude-code-200")] {
+        app.response(flow, delta_response(id, json!({"content": "a"}), None));
+    }
+    app.chats[0].name = Some("ped-14883-app-check".into());
+    app.chats[0].backend = Some("anthropic".into());
+    app.chats[0].client = Some("Claude Code (pid 16599)".into());
+    app.chats[1].backend = Some("llama.cpp".into());
+    app.chats[2].backend = Some("anthropic".into());
+    app
+}
+
+#[test]
+fn filter_matches_name_id_model_client_and_backend() {
+    let app = app_with_three_backends();
+    let chat = &app.chats[0];
+    assert!(chat.matches(""), "an empty filter keeps every chat");
+    assert!(chat.matches("PED-14883"), "name, case ignored");
+    assert!(chat.matches("16599"), "id");
+    assert!(chat.matches("claude code"), "client");
+    assert!(chat.matches("anthropic"), "backend");
+    assert!(chat.matches(&chat.model.clone()), "model");
+    assert!(chat.matches("anthropic ped"), "each word must match");
+    assert!(!chat.matches("anthropic llama"), "one missing word hides the chat");
+}
+
+#[test]
+fn filter_narrows_the_tabs_and_the_navigation() {
+    let mut app = app_with_three_backends();
+    app.selected = 1;
+    app.filter = "anthropic".into();
+    assert_eq!(app.visible(), [0, 2]);
+
+    app.select_visible();
+    assert_eq!(app.selected, 0, "a hidden selection moves to the first match");
+    app.step(true);
+    assert_eq!(app.selected, 2, "the hidden chat is skipped");
+    app.step(true);
+    assert_eq!(app.selected, 0, "must wrap around");
+    app.step(false);
+    assert_eq!(app.selected, 2);
+    app.next_running();
+    assert_eq!(app.selected, 0, "n skips the hidden running chat");
+
+    app.filter = "no such chat".into();
+    app.select_visible();
+    app.step(true);
+    assert_eq!(app.selected, 0, "no match leaves the selection alone");
+}
+
+#[test]
+fn clean_done_leaves_the_chats_the_filter_hides() {
+    let mut app = app_with_three_backends();
+    for chat in app.chats.iter_mut() {
+        chat.turns[0].finish = Some("stop".into());
+        chat.last_activity = Instant::now() - Duration::from_secs(120);
+    }
+    app.filter = "anthropic".into();
+
+    app.clean_done();
+
+    let ids: Vec<&str> = app.chats.iter().map(|chat| chat.id()).collect();
+    assert_eq!(ids, ["chatcmpl-local"]);
+}
+
+#[test]
+fn draw_shows_only_the_tabs_that_match_the_filter() {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let mut app = app_with_three_backends();
+    app.filter = "llama".into();
+    app.filter_edit = true;
+    app.select_visible();
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    let screen = terminal.backend().to_string();
+    let tabs: String = screen.lines().skip(1).take(3).collect();
+    assert!(tabs.contains("chatcmpl-local"), "{tabs}");
+    assert!(!tabs.contains("ped-14883"), "{tabs}");
+    assert!(tabs.contains("filter: llama · 1/3"), "{tabs}");
+    assert!(app.tab_hits.iter().all(|(_, _, index)| *index == 1));
+    assert!(status_bar(&app, 120).to_string().contains("Enter=keep"));
+
+    app.filter = "no such chat".into();
+    terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    let screen = terminal.backend().to_string();
+    assert!(screen.contains("no chat matches the filter"), "{screen}");
+}
+
 #[test]
 fn next_running_reports_when_no_chat_is_live() {
     let mut app = App::new();

@@ -89,6 +89,29 @@ fn handle_rename_key(app: &mut App, code: KeyCode) {
     }
 }
 
+/// Keys while the filter prompt is open. Each change applies at once, so the
+/// tab bar narrows while the user types. The arrows still move between the
+/// chats that are left.
+fn handle_filter_key(app: &mut App, code: KeyCode) {
+    match code {
+        KeyCode::Char(c) => app.filter.push(c),
+        KeyCode::Backspace => {
+            app.filter.pop();
+        }
+        KeyCode::Enter => {
+            app.filter_edit = false;
+            app.status = if app.filter.trim().is_empty() {
+                "no filter".into()
+            } else {
+                format!("filter: {} · Esc clears", app.filter.trim())
+            };
+        }
+        KeyCode::Esc => app.clear_filter(),
+        _ => handle_navigation(app, code),
+    }
+    app.select_visible();
+}
+
 /// Ask the local model for a name; the answer comes back on `name_tx`.
 fn start_ai_naming(app: &mut App, name_tx: &mpsc::Sender<NameResult>) {
     let Some(c) = app.chats.get(app.selected) else {
@@ -109,12 +132,8 @@ fn start_ai_naming(app: &mut App, name_tx: &mpsc::Sender<NameResult>) {
 /// Chat selection and body scrolling: the arrows, Home/End and page up/down.
 fn handle_navigation(app: &mut App, code: KeyCode) {
     match code {
-        KeyCode::Left if !app.chats.is_empty() => {
-            app.selected = app.selected.checked_sub(1).unwrap_or(app.chats.len() - 1)
-        }
-        KeyCode::Right if !app.chats.is_empty() => {
-            app.selected = (app.selected + 1) % app.chats.len()
-        }
+        KeyCode::Left => app.step(false),
+        KeyCode::Right => app.step(true),
         KeyCode::Up => {
             if let Some(c) = app.chats.get_mut(app.selected) {
                 c.scroll_up(1)
@@ -151,11 +170,15 @@ fn handle_navigation(app: &mut App, code: KeyCode) {
     }
 }
 
-/// Panels and views: the help panel, the next running chat, the request
-/// toggle, and the llama.cpp slot rows in the header.
+/// Panels and views: the help panel, the tab filter, the next running chat,
+/// the request toggle, and the llama.cpp slot rows in the header.
 fn handle_view_toggle(app: &mut App, code: KeyCode) {
     match code {
         KeyCode::Char('?') => app.help = !app.help,
+        // `/` opens the filter prompt with the current filter, so the user
+        // can refine it. Esc removes the filter.
+        KeyCode::Char('/') => app.filter_edit = true,
+        KeyCode::Esc if !app.filter.is_empty() => app.clear_filter(),
         KeyCode::Char('n') => app.next_running(),
         KeyCode::Char('t') => app.toggle_requests(),
         // The header's llama.cpp rows: which model sits on which server, and
@@ -216,6 +239,10 @@ pub(crate) fn handle_event(
     };
     if app.rename.is_some() {
         handle_rename_key(app, code);
+        return true;
+    }
+    if app.filter_edit {
+        handle_filter_key(app, code);
         return true;
     }
     if code == KeyCode::Char('q') {

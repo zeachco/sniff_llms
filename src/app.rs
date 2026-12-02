@@ -2,6 +2,7 @@
 //! the user has selected.
 
 mod encrypted;
+mod filter;
 mod ingest;
 mod tabs;
 mod threading;
@@ -63,6 +64,11 @@ pub(crate) struct App {
     pub(crate) status: String,
     pub(crate) auto_clean: AutoClean,
     pub(crate) rename: Option<String>,
+    /// The tab filter: the tab bar shows only the chats that match this text.
+    /// Empty means no filter.
+    pub(crate) filter: String,
+    /// The filter prompt is open and the keys edit `filter`.
+    pub(crate) filter_edit: bool,
     /// The full keymap panel is shown instead of the status message.
     pub(crate) help: bool,
     /// Tab bar geometry for mouse events: the whole bar area and, per visible
@@ -107,6 +113,8 @@ impl App {
             status: "waiting for traffic".into(),
             auto_clean: AutoClean::Never,
             rename: None,
+            filter: String::new(),
+            filter_edit: false,
             help: false,
             tab_area: Rect::default(),
             tab_hits: Vec::new(),

@@ -59,7 +59,9 @@ pub(crate) fn names_api_host(payload: &str) -> bool {
 
 /// True when the endpoint is on the local machine: loopback, private,
 /// link-local or unspecified. A connection of a local process always has one
-/// local end; the other end is the remote server when it is not local.
+/// local end; the other end is the remote server when it is not local. The
+/// llama.cpp plugin's `is_local` is intentionally narrower: it only wants
+/// loopback and private addresses.
 pub(crate) fn is_local(endpoint: &str) -> bool {
     let host = endpoint.rsplit_once(':').map_or(endpoint, |(host, _)| host);
     let host = host.trim_matches(|c| c == '[' || c == ']');

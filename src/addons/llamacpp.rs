@@ -82,7 +82,9 @@ pub(crate) fn base_url(endpoint: &str) -> Option<String> {
 }
 
 /// True for addresses this machine or its LAN owns. A public endpoint seen in
-/// the capture is somebody else's server and is left alone.
+/// the capture is somebody else's server and is left alone. The codex
+/// plugin's `is_local` is intentionally wider: it also admits link-local
+/// addresses, which `ngrep` prints but a server address never is.
 pub(crate) fn is_local(endpoint: &str) -> bool {
     let Some((host, _)) = split_host_port(endpoint) else {
         return false;

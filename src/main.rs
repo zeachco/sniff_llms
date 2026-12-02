@@ -86,10 +86,10 @@ const REAP_INTERVAL: Duration = Duration::from_secs(2);
 /// How often the llama.cpp plugin is handed the endpoints to ask. The poller
 /// sleeps the same length between rounds, so this only paces the UI thread.
 const LLAMA_POLL_INTERVAL: Duration = Duration::from_secs(2);
-/// How long the loop waits for input before redrawing.
 /// How often the transcripts of the Claude Code sessions are read for new
 /// lines.
 const TRANSCRIPT_INTERVAL: Duration = Duration::from_millis(500);
+/// How long the loop waits for input before redrawing.
 const REDRAW_TICK: Duration = Duration::from_millis(33);
 
 /// The resolved capture request: which interfaces, with what elevation, and

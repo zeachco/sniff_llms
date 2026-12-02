@@ -392,6 +392,23 @@ fn filter_matches_name_id_model_client_and_backend() {
 }
 
 #[test]
+fn filter_word_with_a_bang_excludes_the_chats_that_contain_it() {
+    let mut app = app_with_three_backends();
+    let chat = &app.chats[0];
+    assert!(!chat.matches("!claude"), "the chat contains the excluded word");
+    assert!(!chat.matches("!CLAUDE"), "case ignored");
+    assert!(chat.matches("!llama"), "the chat does not contain the excluded word");
+    assert!(chat.matches("anthropic !llama"), "a plain word and an excluded word");
+    assert!(!chat.matches("anthropic !ped"), "one excluded word hides the chat");
+    assert!(chat.matches("!"), "a `!` with no text excludes nothing");
+
+    app.filter = "!claude".into();
+    assert_eq!(app.visible(), vec![1]);
+    app.filter = "anthropic !ped".into();
+    assert_eq!(app.visible(), vec![2]);
+}
+
+#[test]
 fn filter_narrows_the_tabs_and_the_navigation() {
     let mut app = app_with_three_backends();
     app.selected = 1;

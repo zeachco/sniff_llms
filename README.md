@@ -110,7 +110,10 @@ segment. When the body is scrolled away from the stream its title shows
 `/` opens the filter prompt. The tab bar then shows only the chats whose name,
 id, model, client or backend contains the text. Case is ignored. With more
 than one word, a chat must contain each word: `anthropic ped-14883` keeps the
-Anthropic chats that have `ped-14883` in their name. The tab bar narrows while
+Anthropic chats that have `ped-14883` in their name. A word with the prefix
+`!` removes the chats that contain it: `!claude` hides each chat that contains
+`claude`, and `anthropic !opus` keeps the Anthropic chats that do not contain
+`opus`. The tab bar narrows while
 you type. `Enter` keeps the filter and closes the prompt, `Esc` removes the
 filter. While a filter is set, `Left/Right`, `n` and `X` work on the visible
 chats only.

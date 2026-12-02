@@ -6,8 +6,8 @@ use crate::chat::Chat;
 
 impl Chat {
     /// True when each word of `filter` is in the id, the name, the model, the
-    /// client or the backend of this chat. Case is ignored. An empty filter
-    /// matches every chat.
+    /// client or the backend of this chat. A word with the prefix `!` must be
+    /// in none of them. Case is ignored. An empty filter matches every chat.
     pub(crate) fn matches(&self, filter: &str) -> bool {
         let fields = [
             Some(self.id()),
@@ -26,7 +26,13 @@ impl Chat {
         filter
             .to_lowercase()
             .split_whitespace()
-            .all(|word| searched.contains(word))
+            .all(|word| match word.strip_prefix('!') {
+                // A `!` with no text yet excludes nothing, so the tab bar does
+                // not go empty while the user types.
+                Some("") => true,
+                Some(excluded) => !searched.contains(excluded),
+                None => searched.contains(word),
+            })
     }
 }
 

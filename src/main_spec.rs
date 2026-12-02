@@ -438,9 +438,9 @@ fn draw_shows_only_the_tabs_that_match_the_filter() {
     let mut app = app_with_three_backends();
     app.filter = "llama".into();
     app.filter_edit = true;
-    app.select_visible();
     let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
     terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    assert_eq!(app.selected, 1, "draw selects the first chat the filter keeps");
     let screen = terminal.backend().to_string();
     let tabs: String = screen.lines().skip(1).take(3).collect();
     assert!(tabs.contains("chatcmpl-local"), "{tabs}");
@@ -453,6 +453,21 @@ fn draw_shows_only_the_tabs_that_match_the_filter() {
     terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
     let screen = terminal.backend().to_string();
     assert!(screen.contains("no chat matches the filter"), "{screen}");
+    assert!(screen.contains("(no chat)"), "the timeline is empty: {screen}");
+    assert!(screen.contains("No chat matches the filter."), "{screen}");
+    assert!(!screen.contains(" stats "), "no pane of a hidden chat: {screen}");
+    assert_eq!(app.shown(), None);
+
+    // A key must not change a chat the user cannot see.
+    app.filter_edit = false;
+    use crate::input::handle_event;
+    use crossterm::event::{Event, KeyCode, KeyEvent};
+    let (name_tx, _name_rx) = std::sync::mpsc::channel();
+    let key = |code| Event::Key(KeyEvent::from(code));
+    handle_event(&mut app, key(KeyCode::Char('x')), &name_tx);
+    assert_eq!(app.chats.len(), 3, "x must not close a hidden chat");
+    handle_event(&mut app, key(KeyCode::Esc), &name_tx);
+    assert_eq!(app.shown(), Some(1), "Esc clears the filter");
 }
 
 #[test]

@@ -54,6 +54,9 @@ pub(crate) fn draw(frame: &mut ratatui::Frame, app: &mut App) {
     // toggles those rows). It is built before the split because it reserves the
     // rows it takes.
     let areas_width = frame.area().width;
+    // A chat can arrive, change or close between two keys. This keeps the
+    // selection on a chat the filter keeps, whatever changed.
+    app.select_visible();
     let header_lines = header::lines(app, areas_width as usize);
     // The keymap panel takes as many bottom rows as the wrapped help text
     // needs; the status message has the single row otherwise.
@@ -102,9 +105,8 @@ fn render_tab_bar(frame: &mut ratatui::Frame, app: &mut App, area: Rect) {
         })
         .collect();
     let width = area.width.saturating_sub(BORDER_CELLS) as usize;
-    // The input handler keeps the selection on a visible chat. A chat that
-    // arrives or changes between two keys can still leave it hidden for a
-    // frame; the bar then starts at the first tab.
+    // `draw` keeps the selection on a visible chat, so the position is
+    // `None` only when the filter keeps no chat.
     let selected = visible.iter().position(|&index| index == app.selected);
     let (tab_line, tab_hits) = if items.is_empty() && !app.chats.is_empty() {
         (Line::from(" no chat matches the filter "), vec![])
@@ -152,9 +154,11 @@ fn render_footer(frame: &mut ratatui::Frame, app: &mut App, area: Rect) {
 }
 
 /// Render the timeline/stats/body panes for the selected chat, and record the
-/// pane geometry for mouse events.
+/// pane geometry for mouse events. If the filter keeps no chat, the panes show
+/// the same empty state as when no chat was captured.
 fn render_chat_panes(frame: &mut ratatui::Frame, app: &mut App, content: &[Rect]) {
-    if let Some(c) = app.chats.get_mut(app.selected) {
+    let shown = app.shown();
+    if let Some(c) = shown.and_then(|index| app.chats.get_mut(index)) {
         let stats = stats_text(c);
         let stats_height = stats
             .lines()
@@ -200,8 +204,13 @@ fn render_chat_panes(frame: &mut ratatui::Frame, app: &mut App, content: &[Rect]
             Paragraph::new("(no chat)").block(Block::bordered().title(" timeline ")),
             content[0],
         );
+        let message = if app.chats.is_empty() {
+            "No conversations captured yet."
+        } else {
+            "No chat matches the filter."
+        };
         frame.render_widget(
-            Paragraph::new("No conversations captured yet.").block(Block::bordered()),
+            Paragraph::new(message).block(Block::bordered()),
             content[1],
         );
     }

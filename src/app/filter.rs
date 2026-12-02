@@ -37,8 +37,14 @@ impl App {
             .filter(|&index| self.chats[index].matches(&self.filter))
             .collect()
     }
+    /// Index of the chat the panes show: the selected chat, if the filter
+    /// keeps it. `None` when there is no chat or the filter keeps none.
+    pub(crate) fn shown(&self) -> Option<usize> {
+        let chat = self.chats.get(self.selected)?;
+        chat.matches(&self.filter).then_some(self.selected)
+    }
     /// If the filter hides the selected chat, select the first chat it keeps.
-    /// If the filter keeps no chat, the selection stays.
+    /// If the filter keeps no chat, the selection stays and `shown` is `None`.
     pub(crate) fn select_visible(&mut self) {
         let visible = self.visible();
         if !visible.contains(&self.selected)

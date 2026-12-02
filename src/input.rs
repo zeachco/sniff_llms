@@ -248,8 +248,15 @@ pub(crate) fn handle_event(
     if code == KeyCode::Char('q') {
         return false;
     }
-    handle_navigation(app, code);
+    // If the filter keeps no chat, the panes are empty. The selection is then
+    // a hidden chat, so only the view keys work: no key may scroll, close or
+    // rename a chat the user cannot see.
+    let hidden = !app.chats.is_empty() && app.shown().is_none();
     handle_view_toggle(app, code);
+    if hidden {
+        return true;
+    }
+    handle_navigation(app, code);
     handle_chat_command(app, code, name_tx);
     true
 }

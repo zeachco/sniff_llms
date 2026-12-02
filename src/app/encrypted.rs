@@ -256,50 +256,53 @@ fn apply_codex_reply(chat: &mut Chat, reply: CodexReply) {
     let turn = chat.turns.last_mut().expect("a chat always has a turn");
     turn.chunks += 1;
     for block in &reply.content {
-        match str_field(block, "type") {
-            Some("message") => {
-                if let Some(items) = block.get("content").and_then(Value::as_array) {
-                    for item in items {
-                        if str_field(item, "type") == Some("output_text") {
-                            turn.append_block(
-                                SegKind::Answer,
-                                str_field(item, "text").unwrap_or(""),
-                            );
-                        }
-                    }
-                }
-            }
-            Some("reasoning") => {
-                if let Some(summaries) = block.get("summary").and_then(Value::as_array) {
-                    for summary in summaries {
-                        let text = summary
-                            .as_str()
-                            .map(str::to_owned)
-                            .or_else(|| str_field(summary, "text").map(str::to_owned))
-                            .unwrap_or_default();
-                        if !text.is_empty() {
-                            turn.append_block(SegKind::Thinking, &text);
-                        }
-                    }
-                }
-            }
-            Some("custom_tool_call") | Some("function_call") => {
-                turn.append_tool_call(
-                    str_field(block, "call_id").unwrap_or_default(),
-                    str_field(block, "name").unwrap_or_default(),
-                    str_field(block, "input")
-                        .or_else(|| str_field(block, "arguments"))
-                        .map(str::to_owned)
-                        .unwrap_or_default(),
-                );
-            }
-            _ => {}
-        }
+        render_codex_block(turn, block);
     }
     if reply.usage.is_some() {
         turn.usage = reply.usage;
     }
     turn.close_active();
+}
+
+/// One item of a Codex answer, as the turn shows it: the message text, the
+/// thinking summaries, or a tool call.
+fn render_codex_block(turn: &mut Turn, block: &Value) {
+    match str_field(block, "type") {
+        Some("message") => {
+            if let Some(items) = block.get("content").and_then(Value::as_array) {
+                for item in items {
+                    if str_field(item, "type") == Some("output_text") {
+                        turn.append_block(SegKind::Answer, str_field(item, "text").unwrap_or(""));
+                    }
+                }
+            }
+        }
+        Some("reasoning") => {
+            if let Some(summaries) = block.get("summary").and_then(Value::as_array) {
+                for summary in summaries {
+                    let text = summary
+                        .as_str()
+                        .map(str::to_owned)
+                        .or_else(|| str_field(summary, "text").map(str::to_owned))
+                        .unwrap_or_default();
+                    if !text.is_empty() {
+                        turn.append_block(SegKind::Thinking, &text);
+                    }
+                }
+            }
+        }
+        Some("custom_tool_call") | Some("function_call") => {
+            turn.append_tool_call(
+                str_field(block, "call_id").unwrap_or_default(),
+                str_field(block, "name").unwrap_or_default(),
+                str_field(block, "input")
+                    .or_else(|| str_field(block, "arguments"))
+                    .map(str::to_owned)
+                    .unwrap_or_default(),
+            );
+        }
+        _ => {}
+    }
 }
 
 /// Add one transcript line of the model to its turn, opening the turn when the

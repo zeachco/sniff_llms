@@ -117,12 +117,14 @@ fn is_rollout(path: &str) -> bool {
     name.starts_with("rollout-") && name.ends_with(".jsonl") && path.contains("/.codex/sessions/")
 }
 
+/// The length of a UUID in text form: 8-4-4-4-12 hex digits.
+const UUID_CHARS: usize = 36;
 /// The session id is the last 36 characters of the rollout file name:
 /// `rollout-<timestamp>-<session id>.jsonl`.
 pub(crate) fn rollout_uuid(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_str()?;
     let stem = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
-    let start = stem.len().checked_sub(36)?;
+    let start = stem.len().checked_sub(UUID_CHARS)?;
     if start == 0 || stem.as_bytes()[start - 1] != b'-' {
         return None;
     }
@@ -149,24 +151,9 @@ type Findings = (Vec<PathBuf>, Vec<(String, String)>);
 pub(crate) fn parse_listing(listed: &str) -> Vec<Owner> {
     let mut by_pid: HashMap<u32, Findings> = HashMap::new();
     for line in listed.lines().skip(1) {
-        let mut fields = line.split_whitespace();
-        let command = fields.next().unwrap_or("");
-        let Some(field) = fields.next() else {
+        let Some((pid, ty, name)) = lsof_line(line) else {
             continue;
         };
-        let Ok(pid) = field.parse::<u32>() else {
-            continue;
-        };
-        if command != "codex" {
-            continue;
-        }
-        fields.next(); // user
-        fields.next(); // fd
-        let ty = fields.next().unwrap_or("");
-        for _ in 0..3 {
-            fields.next(); // device, size, node
-        }
-        let name: Vec<&str> = fields.collect();
         let entry = by_pid.entry(pid).or_default();
         match ty {
             "REG" => {
@@ -191,6 +178,29 @@ pub(crate) fn parse_listing(listed: &str) -> Vec<Owner> {
         .into_iter()
         .map(|(pid, (rollouts, flows))| Owner { pid, rollouts, flows })
         .collect()
+}
+
+/// One parsed `lsof` line: the pid of a codex process, its type column, and
+/// the name columns. Lines that do not parse into that shape are None. The
+/// column positions are fixed by `lsof -F`; the skipped ones are user, fd and
+/// the device, size and node triple.
+fn lsof_line(line: &str) -> Option<(u32, &str, Vec<&str>)> {
+    let mut fields = line.split_whitespace();
+    let command = fields.next().unwrap_or("");
+    let field = fields.next()?;
+    let Ok(pid) = field.parse::<u32>() else {
+        return None;
+    };
+    if command != "codex" {
+        return None;
+    }
+    fields.next(); // user
+    fields.next(); // fd
+    let ty = fields.next().unwrap_or("");
+    for _ in 0..3 {
+        fields.next(); // device, size, node
+    }
+    Some((pid, ty, fields.collect()))
 }
 
 /// One pass of the scan: the codex processes, the rollouts they hold and the
@@ -291,19 +301,6 @@ pub(crate) fn reply_of(
                 }
             }
         }
-        (Some("response_item"), Some("message")) => {
-            if str_field(payload, "role") == Some("assistant") {
-                current.push(payload.clone());
-            }
-        }
-        (Some("response_item"), Some("reasoning")) => {
-            if !payload.get("summary").and_then(Value::as_array).is_some_and(Vec::is_empty) {
-                current.push(payload.clone());
-            }
-        }
-        (Some("response_item"), Some("custom_tool_call") | Some("function_call")) => {
-            current.push(payload.clone());
-        }
         (Some("response_item"), Some("custom_tool_call_output") | Some("function_call_output")) => {
             let output = blocks_text(
                 payload
@@ -313,6 +310,7 @@ pub(crate) fn reply_of(
             let call = str_field(payload, "call_id").unwrap_or("a tool");
             pending.push(json!({ "role": "user", "content": format!("(result of {call})\n{output}") }));
         }
+        (Some("response_item"), kind) => collect_streaming(kind, payload, current),
         (Some("token_usage_record"), _) => {
             return Some(Reply {
                 id: str_field(payload, "response_id").unwrap_or("codex-response").to_owned(),
@@ -325,6 +323,28 @@ pub(crate) fn reply_of(
         _ => {}
     }
     None
+}
+
+/// One item of the model's own output while it streams: the message, its
+/// thinking, or a tool call. Each joins the answer in progress, which a
+/// later token usage line turns into a reply.
+fn collect_streaming(kind: Option<&str>, payload: &Value, current: &mut Vec<Value>) {
+    match kind {
+        Some("message") => {
+            if str_field(payload, "role") == Some("assistant") {
+                current.push(payload.clone());
+            }
+        }
+        Some("reasoning") => {
+            if !payload.get("summary").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+                current.push(payload.clone());
+            }
+        }
+        Some("custom_tool_call") | Some("function_call") => {
+            current.push(payload.clone());
+        }
+        _ => {}
+    }
 }
 
 /// A rollout that is followed: how far it was read, and what is waiting.
@@ -528,44 +548,51 @@ impl Codex {
                 self.sessions.insert(id, session);
             }
             if !readable {
-                let id = format!("codex-{}", owner.pid);
-                for (key, server) in owner.flows {
-                    if self.owned.len() >= MAX_FLOWS {
-                        break;
-                    }
-                    self.owned.insert(key.clone(), server.clone());
-                    if !self.sessions.contains_key(&id) {
-                        self.sessions.insert(
-                            id.clone(),
-                            Session {
-                                id: id.clone(),
-                                client: format!("Codex (pid {})", owner.pid),
-                                server: Some(server.clone()),
-                                rollout: None,
-                                name: None,
-                                sent: 0,
-                                received: 0,
-                            },
-                        );
-                    }
-                    match self.flows.get_mut(&key) {
-                        Some(flow) => {
-                            flow.server = Some(server);
-                            flow.session = Some(id.clone());
-                        }
-                        None => {
-                            self.flows.insert(
-                                key.clone(),
-                                TlsFlow {
-                                    key,
-                                    server: Some(server),
-                                    session: Some(id.clone()),
-                                    sent: 0,
-                                    received: 0,
-                                },
-                            );
-                        }
-                    }
+                self.register_byte_only(owner.pid, &owner.flows);
+            }
+        }
+    }
+
+    /// Remember the byte-only flows of one owner, when the scan of this round
+    /// saw no readable rollout anywhere in the batch. The session is known
+    /// only by its bytes, so it is booked as encrypted.
+    fn register_byte_only(&mut self, pid: u32, flows: &[(String, String)]) {
+        let id = format!("codex-{pid}");
+        for (key, server) in flows {
+            if self.owned.len() >= MAX_FLOWS {
+                break;
+            }
+            self.owned.insert(key.clone(), server.clone());
+            if !self.sessions.contains_key(&id) {
+                self.sessions.insert(
+                    id.clone(),
+                    Session {
+                        id: id.clone(),
+                        client: format!("Codex (pid {pid})"),
+                        server: Some(server.clone()),
+                        rollout: None,
+                        name: None,
+                        sent: 0,
+                        received: 0,
+                    },
+                );
+            }
+            match self.flows.get_mut(key) {
+                Some(flow) => {
+                    flow.server = Some(server.clone());
+                    flow.session = Some(id.clone());
+                }
+                None => {
+                    self.flows.insert(
+                        key.clone(),
+                        TlsFlow {
+                            key: key.clone(),
+                            server: Some(server.clone()),
+                            session: Some(id.clone()),
+                            sent: 0,
+                            received: 0,
+                        },
+                    );
                 }
             }
         }

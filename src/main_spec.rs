@@ -224,7 +224,7 @@ fn make_idle(app: &mut App, id: &str) {
 }
 
 #[test]
-fn clean_done_keeps_only_running_chats() {
+fn clean_done_keeps_only_streaming_chats() {
     let mut app = App::new();
     app.response(
         "f1",
@@ -242,6 +242,7 @@ fn clean_done_keeps_only_running_chats() {
         "f3",
         delta_response("finished", json!({"content": "bye"}), Some("stop")),
     );
+    make_idle(&mut app, "awaiting_tools");
     make_idle(&mut app, "finished");
 
     app.clean_done();
@@ -249,11 +250,29 @@ fn clean_done_keeps_only_running_chats() {
     let ids: Vec<&str> = app.chats.iter().map(|chat| chat.id()).collect();
     assert_eq!(
         ids,
-        ["streaming", "awaiting_tools"],
-        "streaming and tool-waiting chats stay, finished ones go"
+        ["streaming"],
+        "the streaming chat stays, the tool-waiting and stopped ones go"
     );
+    assert!(app.ignored.contains("awaiting_tools"), "cleaned id is forgotten");
     assert!(app.ignored.contains("finished"), "cleaned id is forgotten");
-    assert!(app.status.contains("cleaned 1 finished"), "{}", app.status);
+    assert!(app.status.contains("cleaned 2 finished"), "{}", app.status);
+}
+
+#[test]
+fn clean_done_keeps_a_tool_call_that_ended_moments_ago() {
+    let mut app = App::new();
+    app.response(
+        "f",
+        delta_response("c1", json!({}), Some("tool_calls")),
+    );
+
+    app.clean_done();
+
+    assert_eq!(
+        app.chats.len(),
+        1,
+        "the client is probably still executing the tool"
+    );
 }
 
 #[test]

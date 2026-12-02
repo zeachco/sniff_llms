@@ -108,6 +108,12 @@ impl Chat {
             Some(_) => self.last_activity.elapsed() < LIVE_GRACE,
         }
     }
+    /// True when `X` may close the chat: the last turn is done streaming and
+    /// the live-grace window has passed. A chat that ended with `tool_calls`
+    /// is still running for the header and for `n`, but `X` can close it.
+    pub(crate) fn is_cleanable(&self) -> bool {
+        self.finish().is_some() && self.last_activity.elapsed() >= LIVE_GRACE
+    }
     pub(crate) fn chunks(&self) -> usize {
         self.turns.iter().map(|t| t.chunks).sum()
     }

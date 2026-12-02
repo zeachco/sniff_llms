@@ -226,11 +226,12 @@ reason. It cycles: off → tool_calls → stop → length → content_filter →
 current rule is always shown in the bottom bar.
 
 `X` cleans the tab bar in one press: it closes every chat that has finished and
-keeps the running ones. A chat counts as running while its last turn is still
-streaming (no `finish_reason` yet), while it ended with `tool_calls` (the client
-is executing them, or a subagent is), or while its last chunk arrived less than
-30 seconds ago — the silent gap between two turns of a session you are still
-using, when nothing is on the wire. Each drop does exactly what `x` does for one
+keeps the others. `X` keeps a chat while its last turn is still streaming (no
+`finish_reason` yet), or while its last chunk arrived less than 30 seconds ago —
+the silent gap between two turns of a session you are still using, when nothing
+is on the wire. A chat that ended with `tool_calls` is done streaming, so `X`
+closes it after the same 30 seconds. The header and `n` still count that chat as
+running. Each drop does exactly what `x` does for one
 chat: the response ids are forgotten so late chunks cannot resurrect the tab,
 the capture buffers of a connection nothing else uses are released, and a
 subagent tab whose parent was cleaned becomes a root tab instead of disappearing

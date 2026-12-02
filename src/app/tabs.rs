@@ -198,7 +198,8 @@ impl App {
         }
         self.status = format!("closed and forgot {closed_id}");
     }
-    /// Close every finished chat and keep the running ones. Chats the filter
+    /// Close every finished chat and keep the ones still streaming. A chat
+    /// that ended with `tool_calls` is finished here. Chats the filter
     /// hides are kept too: the user cannot see what would go. Each drop goes
     /// through `close_at`, so a cleaned chat is still forgotten by id, its flow
     /// buffers are released, and its subagent tabs are reparented instead of
@@ -208,7 +209,7 @@ impl App {
             .chats
             .iter()
             .enumerate()
-            .filter(|(_, chat)| !chat.is_running() && chat.matches(&self.filter))
+            .filter(|(_, chat)| chat.is_cleanable() && chat.matches(&self.filter))
             .map(|(index, _)| index)
             .rev()
             .collect();

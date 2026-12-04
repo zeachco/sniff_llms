@@ -12,6 +12,7 @@ use crate::addons::claudecode::ClaudeCode;
 use crate::addons::codex::Codex;
 use crate::flow::Flow;
 use crate::addons::llamacpp::LlamaCpp;
+use crate::addons::usage::Usage;
 use crate::rate::Meter;
 use ratatui::layout::Rect;
 use std::collections::{HashMap, HashSet};
@@ -101,6 +102,16 @@ pub(crate) struct App {
     /// The Codex plugin: the OpenAI sessions, their owning processes and
     /// their rollout files on disk.
     pub(crate) codex: Codex,
+    /// The usage plugin: the tokens llama.cpp logged per model and per hour,
+    /// and the stats view that shows them.
+    pub(crate) usage: Usage,
+    /// Last frame's header area: a click on it opens the stats view.
+    pub(crate) header_area: Rect,
+    /// Last frame's stats view: the hitbox of each vertical tab, and the
+    /// rows the table can scroll.
+    pub(crate) usage_tab_hits: Vec<(Rect, crate::addons::usage::Grain)>,
+    pub(crate) usage_max_scroll: u16,
+    pub(crate) usage_rows: u16,
 }
 
 impl App {
@@ -129,6 +140,11 @@ impl App {
             llamacpp: LlamaCpp::default(),
             claudecode: ClaudeCode::default(),
             codex: Codex::default(),
+            usage: Usage::default(),
+            header_area: Rect::default(),
+            usage_tab_hits: Vec::new(),
+            usage_max_scroll: 0,
+            usage_rows: 0,
         }
     }
     /// Index of the chat whose first turn has this id.

@@ -5,6 +5,7 @@
 pub(crate) mod claudecode;
 pub(crate) mod codex;
 pub(crate) mod llamacpp;
+pub(crate) mod usage;
 
 // ------------------------------------------------- shared agent-session rules
 

@@ -71,6 +71,11 @@ fn throughput_line(app: &App) -> Line<'static> {
             DIM,
         ));
     }
+    // The stats view opens from this row, so the row names the key.
+    spans.push(Span::styled(
+        " · S stats",
+        if app.usage.open { CYAN } else { DIM },
+    ));
     Line::from(spans)
 }
 

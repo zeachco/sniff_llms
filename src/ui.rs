@@ -4,6 +4,7 @@ pub(crate) mod body;
 pub(crate) mod header;
 pub(crate) mod tab_bar;
 pub(crate) mod timeline;
+pub(crate) mod usage;
 
 use crate::app::App;
 use crate::chat::Chat;
@@ -20,7 +21,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 
 /// The keymap shown by the `?` panel; one wrap-friendly line.
-const HELP_TEXT: &str = " ←/→ chat · / filter · n next running · ↑/↓ scroll · PgUp/PgDn page · Home top · End follow · wheel body or timeline · click a tab or timeline row · x close · X clean finished · m merge into left · g group · u ungroup · t requests on/off · s llama.cpp slots on/off · d dump · o open transcript · a auto-clean · r rename · R ai-name · ? help · q quit ";
+const HELP_TEXT: &str = " ←/→ chat · / filter · n next running · ↑/↓ scroll · PgUp/PgDn page · Home top · End follow · wheel body or timeline · click a tab or timeline row · x close · X clean finished · m merge into left · g group · u ungroup · t requests on/off · s llama.cpp slots on/off · S or click the header: usage stats (↑/↓ period, Esc back) · d dump · o open transcript · a auto-clean · r rename · R ai-name · ? help · q quit ";
 
 impl SegKind {
     fn color(self) -> Color {
@@ -71,7 +72,14 @@ pub(crate) fn draw(frame: &mut ratatui::Frame, app: &mut App) {
         ])
         .split(frame.area());
     frame.render_widget(Paragraph::new(Text::from(header_lines)), areas[0]);
+    app.header_area = areas[0];
     render_tab_bar(frame, app, areas[1]);
+    if app.usage.open {
+        // The stats view takes the place of the chat panes.
+        usage::render(frame, app, areas[2]);
+        render_footer(frame, app, areas[3]);
+        return;
+    }
     let timeline_width = (areas[2].width / 3).clamp(24, 36);
     let content = Layout::default()
         .direction(Direction::Horizontal)

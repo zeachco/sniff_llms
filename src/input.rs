@@ -23,7 +23,11 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
         y: mouse.row,
     };
     match mouse.kind {
-        // A click on the tab bar selects that chat.
+        // A click on the header opens the stats view, and closes it again.
+        MouseEventKind::Down(MouseButton::Left) if app.header_area.contains(at) => {
+            app.usage.toggle();
+        }
+        // A click on the tab bar selects that chat, and leaves the stats view.
         MouseEventKind::Down(MouseButton::Left) if app.tab_area.contains(at) => {
             if let Some((_, _, index)) = app
                 .tab_hits
@@ -31,8 +35,12 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
                 .find(|(start, end, _)| at.x >= *start && at.x < *end)
             {
                 app.selected = *index;
+                app.usage.open = false;
             }
         }
+        // The stats view covers the chat panes, so their areas are stale
+        // while it is open: the events below this arm must not see them.
+        _ if app.usage.open => handle_usage_mouse(app, mouse.kind, at),
         // A click on the timeline jumps the body to that segment.
         MouseEventKind::Down(MouseButton::Left) if app.timeline_area.contains(at) => {
             let row = (mouse.row as usize).saturating_sub(app.timeline_area.y as usize + 1);
@@ -66,6 +74,47 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
                 c.timeline_scroll = c.timeline_scroll.saturating_add(WHEEL_ROWS);
             }
         }
+        _ => {}
+    }
+}
+
+/// The mouse over the stats view: a click selects a vertical tab, the wheel
+/// scrolls the table.
+fn handle_usage_mouse(app: &mut App, kind: MouseEventKind, at: Position) {
+    match kind {
+        MouseEventKind::Down(MouseButton::Left) => {
+            if let Some((_, grain)) = app.usage_tab_hits.iter().find(|(hit, _)| hit.contains(at)) {
+                app.usage.select(*grain);
+            }
+        }
+        MouseEventKind::ScrollUp => scroll_usage(app, false, WHEEL_ROWS),
+        MouseEventKind::ScrollDown => scroll_usage(app, true, WHEEL_ROWS),
+        _ => {}
+    }
+}
+
+/// Move the table of the stats view, inside the range the last frame measured.
+fn scroll_usage(app: &mut App, down: bool, rows: u16) {
+    app.usage.scroll = if down {
+        app.usage.scroll.saturating_add(rows).min(app.usage_max_scroll)
+    } else {
+        app.usage.scroll.saturating_sub(rows)
+    };
+}
+
+/// Keys while the stats view is open: the arrows pick the period length, the
+/// page keys scroll the table, Esc goes back to the chats.
+fn handle_usage_key(app: &mut App, code: KeyCode) {
+    let page = app.usage_rows.saturating_sub(1).max(1);
+    match code {
+        KeyCode::Up => app.usage.select(app.usage.grain.step(false)),
+        KeyCode::Down => app.usage.select(app.usage.grain.step(true)),
+        KeyCode::PageUp => scroll_usage(app, false, page),
+        KeyCode::PageDown => scroll_usage(app, true, page),
+        KeyCode::Home => app.usage.scroll = 0,
+        KeyCode::End => app.usage.scroll = app.usage_max_scroll,
+        KeyCode::Esc | KeyCode::Char('S') => app.usage.open = false,
+        KeyCode::Char('?') => app.help = !app.help,
         _ => {}
     }
 }
@@ -171,7 +220,7 @@ fn handle_navigation(app: &mut App, code: KeyCode) {
 }
 
 /// Panels and views: the help panel, the tab filter, the next running chat,
-/// the request toggle, and the llama.cpp slot rows in the header.
+/// the request toggle, the stats view, and the llama.cpp slot rows in the header.
 fn handle_view_toggle(app: &mut App, code: KeyCode) {
     match code {
         KeyCode::Char('?') => app.help = !app.help,
@@ -181,6 +230,7 @@ fn handle_view_toggle(app: &mut App, code: KeyCode) {
         KeyCode::Esc if !app.filter.is_empty() => app.clear_filter(),
         KeyCode::Char('n') => app.next_running(),
         KeyCode::Char('t') => app.toggle_requests(),
+        KeyCode::Char('S') => app.usage.toggle(),
         // The header's llama.cpp rows: which model sits on which server, and
         // how many of its slots are busy.
         KeyCode::Char('s') => {
@@ -247,6 +297,10 @@ pub(crate) fn handle_event(
     }
     if code == KeyCode::Char('q') {
         return false;
+    }
+    if app.usage.open {
+        handle_usage_key(app, code);
+        return true;
     }
     // If the filter keeps no chat, the panes are empty. The selection is then
     // a hidden chat, so only the view keys work: no key may scroll, close or

@@ -115,6 +115,7 @@ struct Tui {
     reports: mpsc::Receiver<Report>,
     owners: mpsc::Receiver<Owner>,
     codex_owners: mpsc::Receiver<Vec<addons::codex::Owner>>,
+    usage: mpsc::Receiver<addons::usage::Message>,
 }
 
 /// Parse the arguments and check the interfaces. `None` means the user asked
@@ -171,6 +172,11 @@ fn setup_tui(plan: &Plan) -> Result<Tui, Box<dyn std::error::Error>> {
     // llama.cpp poller.
     let (codex_tx, codex_rx) = mpsc::channel::<Vec<addons::codex::Owner>>();
     addons::codex::spawn(codex_tx);
+    // The usage plugin reads the llama.cpp log from the systemd journal, also
+    // on its own thread. The stored totals are shown before the journal answers.
+    let (usage_tx, usage_rx) = mpsc::channel::<addons::usage::Message>();
+    app.usage.load(addons::usage::default_store());
+    addons::usage::spawn(usage_tx);
     Ok(Tui {
         terminal,
         app,
@@ -183,6 +189,7 @@ fn setup_tui(plan: &Plan) -> Result<Tui, Box<dyn std::error::Error>> {
         reports: report_rx,
         owners: owner_rx,
         codex_owners: codex_rx,
+        usage: usage_rx,
     })
 }
 
@@ -223,6 +230,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         while let Ok(report) = tui.reports.try_recv() {
             tui.app.llamacpp.merge(report);
         }
+        while let Ok(message) = tui.usage.try_recv() {
+            tui.app.usage.apply(message);
+        }
+        tui.app.usage.save(false);
         // Feed the token-rate meters before drawing, so the header shows the
         // throughput of the packets that just arrived.
         tui.app.sample_rates(Instant::now());
@@ -253,6 +264,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             break Ok(());
         }
     };
+    tui.app.usage.save(true);
     teardown(&mut tui);
     result
 }

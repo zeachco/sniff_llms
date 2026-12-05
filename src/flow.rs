@@ -15,6 +15,7 @@ pub(crate) struct Flow {
     /// User-Agent of the current HTTP request, waiting to be attached to the
     /// body object once it is complete.
     pub(crate) pending_user_agent: Option<String>,
+    pub(crate) pending_path: Option<String>,
     pub(crate) server: Option<String>,
 }
 
@@ -31,6 +32,7 @@ impl Flow {
             body,
             thread,
             user_agent: self.pending_user_agent.take(),
+            path: self.pending_path.take(),
         });
         if self.requests.len() > MAX_CAPTURED_REQUESTS {
             self.requests.remove(0);
@@ -45,4 +47,11 @@ pub(crate) struct CapturedRequest {
     pub(crate) body: Value,
     pub(crate) thread: Option<String>,
     pub(crate) user_agent: Option<String>,
+    pub(crate) path: Option<String>,
+}
+
+impl CapturedRequest {
+    pub(crate) fn generates_tokens(&self) -> bool {
+        !matches!(self.path.as_deref(), Some("/usage" | "/v1/usage" | "/backend-api/wham/usage" | "/backend-api/wham/usage?"))
+    }
 }

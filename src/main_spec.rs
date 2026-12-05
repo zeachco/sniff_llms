@@ -71,6 +71,7 @@ fn retains_usage_only_stream_chunks() {
             }),
             thread: None,
             user_agent: None,
+            path: None,
         });
     app.response(
         "client <-> server",

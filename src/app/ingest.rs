@@ -8,7 +8,7 @@ use crate::json::str_field;
 use crate::subagent::looks_like_subagent_request;
 use crate::wire::{
     Dir, Packet, classify, detect_backend, extract_objects, framed_direction, is_llm_response,
-    is_request, looks_like_llm, parse_header, thread_key_from_headers, user_agent_from_headers,
+    is_request, looks_like_llm, parse_header, path_from_request, thread_key_from_headers, user_agent_from_headers,
 };
 use serde_json::Value;
 use std::time::Instant;
@@ -99,6 +99,7 @@ impl App {
         if framed == Some(Dir::Request) {
             flow.pending_thread = thread_key_from_headers(&packet.payload);
             flow.pending_user_agent = user_agent_from_headers(&packet.payload);
+            flow.pending_path = path_from_request(&packet.payload);
         }
         flow.request_buf.push_str(&packet.payload);
         flow.request_buf.push('\n');
@@ -158,7 +159,7 @@ impl App {
         let captured = self
             .flows
             .get(flow_key)
-            .and_then(|f| f.requests.last())
+            .and_then(|f| f.requests.iter().rev().find(|r| r.generates_tokens()))
             .cloned();
         let (request, thread, client) = match captured {
             Some(c) => (Some(c.body), c.thread, c.user_agent),

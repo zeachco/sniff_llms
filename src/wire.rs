@@ -147,6 +147,16 @@ pub(crate) fn user_agent_from_headers(payload: &str) -> Option<String> {
     None
 }
 
+/// HTTP path from the request line, without its query string.
+pub(crate) fn path_from_request(payload: &str) -> Option<String> {
+    let line = payload.lines().find(|line| !line.trim().is_empty())?.trim();
+    let mut parts = line.split_whitespace();
+    let method = parts.next()?;
+    if !["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"].contains(&method) { return None; }
+    let target = parts.next()?;
+    Some(target.split('?').next()?.to_owned())
+}
+
 pub(crate) fn thread_key_from_body(body: &Value) -> Option<String> {
     fn usable(value: &str) -> Option<String> {
         (value.len() >= MIN_THREAD_KEY_LEN).then(|| format!("thread:{value}"))

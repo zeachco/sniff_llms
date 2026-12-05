@@ -97,7 +97,7 @@ following, `x` closes and forgets a chat, `X` closes every finished chat at
 once, `m` merges the selected chat into the previous one as a continuation,
 `g` marks the selected tab as a group parent (press it again on the child to
 attach it), `u` ungroups it, `t` hides or shows the request sections, `s` shows
-or hides the llama.cpp slot rows under the header, `d` writes
+or hides the llama.cpp slot rows under the header, `S` opens the stats view, `d` writes
 `~/chat-id-{id}.log`, `a` cycles the auto-clean rule, `r` renames the
 current chat (`Enter` saves, `Esc` cancels, blank clears), `R` asks a local
 model for a short name, `?` toggles the full keymap, and `q` quits. The
@@ -245,6 +245,27 @@ The `R` key sends the first 100 characters of the user's request and the last
 override with `SNIFF_NAMER`) and applies the returned short name to the chat.
 Tool calls are parsed from `delta.tool_calls` and rendered as an orange
 `=== TOOL CALLS ===` section in the chat log and in `d` dumps.
+
+## The stats view
+
+`S` (or a click on the header) opens the stats view over the chat panes; `Esc`
+or `S` closes it. The left column has one tab per period: hour, day, week,
+month, forever. The middle column lists the models the journal knows; `Space`
+or `Enter` keeps or drops the one under the cursor, `select all` counts every
+model again, `select none` counts none, and `g` hides the column, which counts
+every model again. The table counts the kept models only. Above it, the
+global lines: the whole history (generated and prompt tokens, requests, the
+first hour and its span in days), the mean per period with the busiest period,
+and the share of each model of all the generated tokens — that line compares
+every model, not only the kept ones. Then one row per period, the newest
+first: a bar of generated tokens scaled to the busiest period of the table,
+the request count, and the models behind the row. `Tab` switches column, the
+wheel scrolls, `PgUp`/`PgDn` page, `Home`/`End` jump to the ends. The journal
+lives in `~/.local/state/sniff-llms/usage.tsv` (or
+`$XDG_STATE_HOME/sniff-llms/`), so the history survives restarts and
+`forever` keeps counting across runs.
+
+![The stats view: one row per hour, a bar of generated tokens per period, and the models behind each row](docs/stats.png)
 
 Only plain HTTP can be decoded. Start capture before the request if you want its
 system prompt and full message list included.

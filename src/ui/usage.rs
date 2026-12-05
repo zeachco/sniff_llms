@@ -6,10 +6,10 @@
 //! selects all the models and a row that selects no model. Space or Enter selects the
 //! model under the cursor, or removes it from the selection. `g` hides or
 //! shows this column. Tab gives the arrows to the other column.
-//! On the right, the global figures and one table row per period of the
-//! current page. A page holds one day (hour), one month (day), one year
-//! (week), or four years (month) of periods, and PgUp/PgDn move between the
-//! pages. The whole history (forever) has one row per year, all on one page.
+//! On the right, the global figures and one table row per period, the
+//! newest first. The table scrolls: the wheel and Home/End move it a few
+//! rows or to the ends, and PgUp/PgDn move it by one screen of its height.
+//! The whole history (forever) is one row per year.
 
 use crate::addons::usage::{Column, Grain, MODEL_NAME_MAX, summary_lines, table_lines};
 use crate::app::App;
@@ -89,6 +89,7 @@ pub(crate) fn render(frame: &mut ratatui::Frame, app: &mut App, area: Rect) {
         .constraints([Constraint::Length(summary.len() as u16 + 1), Constraint::Min(0)])
         .split(inner);
     frame.render_widget(Paragraph::new(summary), parts[0]);
+    app.usage_table_rows = parts[1].height as usize;
     app.usage_max_scroll = table
         .len()
         .saturating_sub(parts[1].height as usize)

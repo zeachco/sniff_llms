@@ -14,8 +14,8 @@ const WHEEL_ROWS: u16 = 3;
 
 /// One screen minus one row, so a page up leaves the previous bottom line in
 /// view.
-fn page_size(body_rows: usize) -> u16 {
-    body_rows.saturating_sub(1).min(u16::MAX as usize) as u16
+fn page_size(rows: usize) -> u16 {
+    rows.saturating_sub(1).min(u16::MAX as usize) as u16
 }
 
 fn handle_mouse(app: &mut App, mouse: MouseEvent) {
@@ -111,8 +111,8 @@ fn scroll_usage(app: &mut App, down: bool, rows: u16) {
 /// Keys while the stats view is open: `g` shows the model column, Tab and the
 /// left and right arrows pick a column, the up and down arrows pick a row in
 /// it, Space or Enter selects the model under the cursor or removes it from the
-/// selection, the page keys move between the pages of the table, the wheel
-/// and Home/End scroll one, and Esc goes back to the chats.
+/// selection, PgUp/PgDn page the table by one screen of its height, the wheel
+/// scrolls a few rows, Home/End go to the ends, and Esc goes back to the chats.
 fn handle_usage_key(app: &mut App, code: KeyCode) {
     match code {
         KeyCode::Up => app.usage.step(false),
@@ -122,8 +122,8 @@ fn handle_usage_key(app: &mut App, code: KeyCode) {
         KeyCode::Tab | KeyCode::BackTab => app.usage.switch_column(),
         KeyCode::Char(' ') | KeyCode::Enter => app.usage.pick(),
         KeyCode::Char('g') => app.usage.toggle_models(),
-        KeyCode::PageUp => app.usage.step_page(false),
-        KeyCode::PageDown => app.usage.step_page(true),
+        KeyCode::PageUp => scroll_usage(app, false, page_size(app.usage_table_rows)),
+        KeyCode::PageDown => scroll_usage(app, true, page_size(app.usage_table_rows)),
         KeyCode::Home => app.usage.scroll = 0,
         KeyCode::End => app.usage.scroll = app.usage_max_scroll,
         KeyCode::Esc | KeyCode::Char('S') => app.usage.open = false,

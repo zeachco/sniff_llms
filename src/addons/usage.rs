@@ -335,62 +335,6 @@ impl Grain {
             _ => format!("per {}", self.label()),
         }
     }
-    /// The pages of the table periods, the newest page first, for the view.
-    /// `periods` runs newest first, and a page is the indexes of the periods
-    /// it holds: one day (hour), one month (day), one year (week), four
-    /// years (month). The whole history is one page.
-    fn pages(&self, periods: &[String]) -> Vec<Vec<usize>> {
-        match self {
-            Grain::All => {
-                if periods.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![(0..periods.len()).collect()]
-                }
-            }
-            Grain::Month => {
-                // The distinct years, newest first, four years to a page.
-                let mut years: Vec<&str> = Vec::new();
-                for period in periods {
-                    let year = period.get(..4).unwrap_or(period);
-                    if years.last() != Some(&year) {
-                        years.push(year);
-                    }
-                }
-                let mut pages: Vec<Vec<usize>> = Vec::new();
-                for (index, period) in periods.iter().enumerate() {
-                    let year = period.get(..4).unwrap_or(period);
-                    let page = years.iter().position(|&y| y == year).unwrap_or(0) / 4;
-                    while pages.len() <= page {
-                        pages.push(Vec::new());
-                    }
-                    pages[page].push(index);
-                }
-                pages
-            }
-            _ => {
-                // The key is the part of the period that names the page span,
-                // and the periods run newest first, so one span is one run of
-                // equal keys.
-                let key_len = match self {
-                    Grain::Hour => 10,
-                    Grain::Day => 7,
-                    _ => 4,
-                };
-                let mut pages: Vec<Vec<usize>> = Vec::new();
-                let mut key: Option<&str> = None;
-                for (index, period) in periods.iter().enumerate() {
-                    let span = period.get(..key_len).unwrap_or(period);
-                    if key != Some(span) {
-                        pages.push(Vec::new());
-                        key = Some(span);
-                    }
-                    pages.last_mut().unwrap().push(index);
-                }
-                pages
-            }
-        }
-    }
     /// Hours in one period, for the mean rate. `None` for the whole history:
     /// it has no mean per period.
     fn hours(self) -> Option<f64> {
@@ -501,8 +445,6 @@ pub(crate) struct Usage {
     /// The row of the model column the cursor is on: one row per model, then
     /// the `select all` row, then the `select none` row.
     pub(crate) model_cursor: usize,
-    /// The page of the table: 0 is the newest, the last is the oldest.
-    pub(crate) page: usize,
     /// The column the up and down arrows move in.
     pub(crate) focus: Column,
     /// First table row shown.
@@ -530,7 +472,6 @@ impl Default for Usage {
             by_model: true,
             off: BTreeSet::new(),
             model_cursor: 0,
-            page: 0,
             focus: Column::Period,
             scroll: 0,
             stored: Hours::new(),
@@ -599,7 +540,6 @@ impl Usage {
         if grain != self.grain {
             self.grain = grain;
             self.scroll = 0;
-            self.page = 0;
         }
     }
     /// Use a row of the model column, and put the cursor on it. A model row
@@ -619,7 +559,6 @@ impl Usage {
         }
         self.model_cursor = row;
         self.scroll = 0;
-        self.page = 0;
     }
     /// Use the row under the cursor. Only the model column has rows to use:
     /// in the period column the cursor is the selection.
@@ -644,7 +583,6 @@ impl Usage {
             self.focus = Column::Period;
             self.off.clear();
             self.scroll = 0;
-            self.page = 0;
         }
     }
     /// Give the arrows to the other column. The model column must be shown.
@@ -684,43 +622,14 @@ impl Usage {
         names.sort_by_key(|name| (name.to_lowercase(), name.clone()));
         names
     }
-    /// The table of the selected tab, the newest period first, and the page
-    /// of each period, the newest page first: a page holds one day (hour),
-    /// one month (day), one year (week), or four years (month) of periods,
-    /// and the whole history (forever) is one page.
-    fn paged(&mut self) -> (Vec<Row>, Vec<Vec<usize>>) {
+    /// The table rows of the selected tab, the newest period first.
+    pub(crate) fn rows(&mut self) -> Vec<Row> {
         let grain = self.grain;
         let off = self.off.clone();
         let hours = without(self.hours(), &off);
         let mut rows = grouped(&hours, |hour| grain.period(hour));
         rows.reverse();
-        let periods: Vec<String> = rows.iter().map(|row| row.period.clone()).collect();
-        (rows, grain.pages(&periods))
-    }
-    /// The table rows of the selected tab and the current page, the newest
-    /// period first.
-    pub(crate) fn rows(&mut self) -> Vec<Row> {
-        let (mut rows, pages) = self.paged();
-        self.page = self.page.min(pages.len().saturating_sub(1));
-        let shown = pages.get(self.page).cloned().unwrap_or_default();
-        let mut page_rows = Vec::with_capacity(shown.len());
-        // Take the rows from the end, so the indexes stay valid as they go.
-        for index in shown.iter().rev() {
-            page_rows.push(rows.remove(*index));
-        }
-        page_rows.reverse();
-        page_rows
-    }
-    /// Move to the page one older (`down` true) or one newer, and start the
-    /// table at the top of it. The ends do not wrap.
-    pub(crate) fn step_page(&mut self, down: bool) {
-        let (_, pages) = self.paged();
-        self.page = if down {
-            (self.page + 1).min(pages.len().saturating_sub(1))
-        } else {
-            self.page.saturating_sub(1)
-        };
-        self.scroll = 0;
+        rows
     }
 }
 

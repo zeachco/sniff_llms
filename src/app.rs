@@ -112,7 +112,9 @@ pub(crate) struct App {
     pub(crate) usage_tab_hits: Vec<(Rect, crate::addons::usage::Grain)>,
     /// The same for the model column: one hitbox per row, in row order.
     pub(crate) usage_model_hits: Vec<Rect>,
-    /// How far the page of the table can scroll.
+    /// Inner height of the table pane, so PgUp/PgDn page by one screen.
+    pub(crate) usage_table_rows: usize,
+    /// How far the table can scroll.
     pub(crate) usage_max_scroll: u16,
 }
 
@@ -146,6 +148,7 @@ impl App {
             header_area: Rect::default(),
             usage_tab_hits: Vec::new(),
             usage_model_hits: Vec::new(),
+            usage_table_rows: 0,
             usage_max_scroll: 0,
         }
     }

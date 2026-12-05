@@ -2938,17 +2938,112 @@ fn app_with_usage() -> App {
 }
 
 #[test]
-fn stats_view_forever_is_one_row_for_the_whole_history() {
+fn stats_view_forever_is_one_row_per_year_on_one_page() {
     let mut app = app_with_usage();
+    app.usage.apply(Message::Sample(Sample {
+        hour: "2025-06-01T08".into(),
+        model: "big".into(),
+        counts: Counts { requests: 1, prompt: 5, generated: 100 },
+    }));
     app.usage.select(Grain::All);
     let rows = app.usage.rows();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].period, "forever");
+    // One row per year, the newest first, all on one page.
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].period, "2026");
     assert_eq!(rows[0].total.generated, 830);
+    assert_eq!(rows[1].period, "2025");
+    assert_eq!(rows[1].total.generated, 100);
+    // The page keys do not move: there is one page.
+    app.usage.step_page(true);
+    assert_eq!(app.usage.page, 0);
+    app.usage.step_page(false);
+    assert_eq!(app.usage.page, 0);
     // The period column ends with it, and the ends do not wrap.
     assert_eq!(Grain::Month.step(true), Grain::All);
     assert_eq!(Grain::All.step(true), Grain::All);
     assert_eq!(Grain::Hour.step(false), Grain::Hour);
+}
+
+#[test]
+fn stats_view_pages_are_a_day_a_month_a_year_or_four_years() {
+    let mut app = app_with_usage();
+
+    // hour: one page per day, the newest day first.
+    app.usage.select(Grain::Hour);
+    assert_eq!(app.usage.page, 0);
+    let rows = app.usage.rows();
+    assert_eq!(rows.len(), 1, "page 0 is the newest day, 2026-12-04");
+    assert_eq!(rows[0].period, "2026-12-04 17h");
+    assert_eq!(rows[0].total.generated, 320);
+    app.usage.step_page(true);
+    assert_eq!(app.usage.page, 1);
+    assert_eq!(app.usage.rows()[0].period, "2026-12-03 09h");
+    app.usage.step_page(true);
+    assert_eq!(app.usage.page, 2);
+    assert_eq!(app.usage.rows()[0].period, "2026-12-01 10h");
+    app.usage.step_page(true);
+    assert_eq!(app.usage.page, 2, "the end does not wrap");
+    app.usage.step_page(false);
+    assert_eq!(app.usage.page, 1, "back to the newer day");
+
+    // day: one page per month; the sample days are all in 2026-12.
+    app.usage.select(Grain::Day);
+    assert_eq!(app.usage.rows().len(), 3, "the three days of 2026-12");
+    app.usage.step_page(true);
+    assert_eq!(app.usage.page, 0, "one page: the page keys do not move");
+
+    // Older periods, so the pages are more than one.
+    for (hour, generated) in [
+        ("2026-01-05T08", 10),
+        ("2025-12-29T08", 10),
+        ("2025-01-06T08", 10),
+        ("2024-11-04T08", 10),
+        ("2021-01-04T08", 10),
+        ("2019-06-03T08", 10),
+    ] {
+        app.usage.apply(Message::Sample(Sample {
+            hour: hour.into(),
+            model: "big".into(),
+            counts: Counts { requests: 1, prompt: 5, generated },
+        }));
+    }
+
+    // week: one page per year, the newest year first.
+    app.usage.select(Grain::Week);
+    assert_eq!(app.usage.page, 0);
+    let rows = app.usage.rows();
+    assert_eq!(rows.len(), 2, "2026 has two weeks");
+    assert_eq!(rows[0].period, "2026-11-30", "the week of the sample days");
+    assert_eq!(rows[1].period, "2026-01-05");
+    app.usage.step_page(true);
+    assert_eq!(app.usage.page, 1);
+    let rows = app.usage.rows();
+    assert_eq!(rows.len(), 2, "2025 has two weeks");
+    assert_eq!(rows[0].period, "2025-12-29");
+    assert_eq!(rows[1].period, "2025-01-06");
+    app.usage.step_page(false);
+    assert_eq!(app.usage.page, 0);
+
+    // month: one page per four years, the newest years first.
+    app.usage.select(Grain::Month);
+    assert_eq!(
+        app.usage
+            .rows()
+            .iter()
+            .map(|row| row.period.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            "2026-12", "2026-01", "2025-12", "2025-01", "2024-11", "2021-01"
+        ],
+        "page 0 holds the newest four years"
+    );
+    app.usage.step_page(true);
+    assert_eq!(app.usage.page, 1);
+    let rows = app.usage.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].period, "2019-06");
+    app.usage.step_page(true);
+    assert_eq!(app.usage.page, 1, "the end does not wrap");
 }
 
 #[test]
@@ -3033,7 +3128,8 @@ fn stats_view_model_column_selects_many_models_and_g_hides_it() {
     assert!(screen.contains("select all"), "{screen}");
     assert!(screen.contains("select none"), "{screen}");
     assert!(!screen.contains("all models"), "{screen}");
-    assert!(screen.contains("usage · per hour · small · 2 rows"), "{screen}");
+    // The hour grain pages by day: page 0 is 2026-12-04, one row.
+    assert!(screen.contains("usage · per hour · small · 1 rows"), "{screen}");
     // The models line shows the selected model first.
     assert!(screen.contains("models    small 30 (4%) · big 800 (96%)"), "{screen}");
 
@@ -3061,7 +3157,8 @@ fn stats_view_model_column_selects_many_models_and_g_hides_it() {
     assert!(app.usage.off.is_empty());
     terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
     let screen = terminal.backend().to_string();
-    assert!(screen.contains("· all models · 3 rows"), "{screen}");
+    // The grain is still hour: page 0 is 2026-12-04, one row with both models.
+    assert!(screen.contains("· all models · 1 rows"), "{screen}");
     assert!(screen.contains(" forever   "), "{screen}");
 
     // `g` hides the column and counts all models again.

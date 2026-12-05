@@ -108,13 +108,12 @@ pub(crate) struct App {
     pub(crate) usage: Usage,
     /// Last frame's header area: a click on it opens the stats view.
     pub(crate) header_area: Rect,
-    /// Last frame's stats view: the hitbox of each vertical tab, and the
-    /// rows the table can scroll.
+    /// Last frame's stats view: the hitbox of each vertical tab.
     pub(crate) usage_tab_hits: Vec<(Rect, crate::addons::usage::Grain)>,
     /// The same for the model column: one hitbox per row, in row order.
     pub(crate) usage_model_hits: Vec<Rect>,
+    /// How far the page of the table can scroll.
     pub(crate) usage_max_scroll: u16,
-    pub(crate) usage_rows: u16,
 }
 
 impl App {
@@ -148,7 +147,6 @@ impl App {
             usage_tab_hits: Vec::new(),
             usage_model_hits: Vec::new(),
             usage_max_scroll: 0,
-            usage_rows: 0,
         }
     }
     /// Index of the chat whose first turn has this id.

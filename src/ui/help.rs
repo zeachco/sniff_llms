@@ -44,7 +44,7 @@ const STATS_KEYS: [Entry; 13] = [
     ("Tab/←/→", "switch column"),
     ("Space/Enter", "select a model"),
     ("g", "model column"),
-    ("PgUp/PgDn", "scroll table"),
+    ("PgUp/PgDn", "page the table"),
     ("Esc", "back to chats"),
     ("", ""),
     ("", "everywhere"),

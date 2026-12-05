@@ -111,9 +111,9 @@ fn scroll_usage(app: &mut App, down: bool, rows: u16) {
 /// Keys while the stats view is open: `g` shows the model column, Tab and the
 /// left and right arrows pick a column, the up and down arrows pick a row in
 /// it, Space or Enter selects the model under the cursor or removes it from the
-/// selection, the page keys scroll the table, Esc goes back to the chats.
+/// selection, the page keys move between the pages of the table, the wheel
+/// and Home/End scroll one, and Esc goes back to the chats.
 fn handle_usage_key(app: &mut App, code: KeyCode) {
-    let page = app.usage_rows.saturating_sub(1).max(1);
     match code {
         KeyCode::Up => app.usage.step(false),
         KeyCode::Down => app.usage.step(true),
@@ -122,8 +122,8 @@ fn handle_usage_key(app: &mut App, code: KeyCode) {
         KeyCode::Tab | KeyCode::BackTab => app.usage.switch_column(),
         KeyCode::Char(' ') | KeyCode::Enter => app.usage.pick(),
         KeyCode::Char('g') => app.usage.toggle_models(),
-        KeyCode::PageUp => scroll_usage(app, false, page),
-        KeyCode::PageDown => scroll_usage(app, true, page),
+        KeyCode::PageUp => app.usage.step_page(false),
+        KeyCode::PageDown => app.usage.step_page(true),
         KeyCode::Home => app.usage.scroll = 0,
         KeyCode::End => app.usage.scroll = app.usage_max_scroll,
         KeyCode::Esc | KeyCode::Char('S') => app.usage.open = false,

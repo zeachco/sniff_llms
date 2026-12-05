@@ -2856,7 +2856,7 @@ fn stats_view_all_time_is_one_row_for_the_whole_history() {
 }
 
 #[test]
-fn stats_view_g_adds_a_model_column_that_filters_the_table() {
+fn stats_view_model_column_filters_the_table_and_g_hides_it() {
     use crate::input::handle_event;
     use crossterm::event::{Event, KeyCode, KeyEvent};
     use ratatui::Terminal;
@@ -2867,12 +2867,10 @@ fn stats_view_g_adds_a_model_column_that_filters_the_table() {
     let key = |code| Event::Key(KeyEvent::from(code));
     let press = |app: &mut App, code| handle_event(app, key(code), &name_tx);
 
-    // Without the column, the right arrow has no column to go to.
-    press(&mut app, KeyCode::Right);
-    assert_eq!(app.usage.focus, Column::Period);
-
-    press(&mut app, KeyCode::Char('g'));
+    // The model column is shown at first. The period column has the arrows.
     assert!(app.usage.by_model);
+    assert_eq!(app.usage.focus, Column::Period);
+    press(&mut app, KeyCode::Right);
     assert_eq!(app.usage.focus, Column::Model);
     assert_eq!(app.usage.model, None, "all models is the last tab");
     assert_eq!(app.usage.rows().len(), 3);
@@ -2909,6 +2907,8 @@ fn stats_view_g_adds_a_model_column_that_filters_the_table() {
     assert!(screen.contains("all models"), "{screen}");
     assert!(screen.contains("▸ small"), "{screen}");
     assert!(screen.contains("usage · per hour · small · 2 rows"), "{screen}");
+    // The models line shows the selected model first.
+    assert!(screen.contains("models    small 30 (4%) · big 800 (96%)"), "{screen}");
 
     // A click on a model tab selects it.
     let (hit, _) = app.usage_model_hits[0].clone();
@@ -2929,6 +2929,10 @@ fn stats_view_g_adds_a_model_column_that_filters_the_table() {
     terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
     assert!(!terminal.backend().to_string().contains("┌ model "));
     assert!(app.usage_model_hits.is_empty());
+
+    // Without the column, the right arrow has no column to go to.
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.usage.focus, Column::Period);
 }
 
 #[test]

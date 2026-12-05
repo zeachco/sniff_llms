@@ -2,8 +2,8 @@
 //!
 //! It opens from the header (a click, or `S`) and takes the place of the chat
 //! panes. On the left, one vertical tab per period length: hour, day, week,
-//! month, all time. `g` adds a second column with one vertical tab per model,
-//! then a tab for all models. In each column the tab that filters least is last.
+//! month, all time. A second column has one vertical tab per model, then a tab
+//! for all models. `g` hides or shows this column. In each column the tab that filters least is last.
 //! On the right, the global figures and one table row per period.
 
 use crate::addons::usage::{Column, Grain, MODEL_NAME_MAX, summary_lines, table_lines};
@@ -16,9 +16,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
 /// Columns of the period pane, borders included.
-const PERIOD_WIDTH: u16 = 12;
-/// Columns a tab pane adds to its longest label: the marker and the borders.
-const TAB_EXTRA: usize = 4;
+const PERIOD_WIDTH: u16 = 15;
+/// Columns a tab pane adds to its longest label: the marker, the borders, and
+/// three empty columns on the right.
+const TAB_EXTRA: usize = 7;
 /// The last tab of the model column: no model filter.
 const ALL_MODELS: &str = "all models";
 

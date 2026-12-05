@@ -465,7 +465,7 @@ impl Default for Usage {
         Self {
             open: false,
             grain: Grain::Day,
-            by_model: false,
+            by_model: true,
             model: None,
             focus: Column::Period,
             scroll: 0,
@@ -632,7 +632,8 @@ fn percent(part: u64, whole: u64) -> u64 {
 
 /// The global lines above the table: the whole history, its mean rate per
 /// period of the selected tab, the busiest period, and the share of each model.
-/// A selected model limits the first two lines to that model.
+/// A selected model limits the first two lines to that model, and the last
+/// line shows it first.
 pub(crate) fn summary_lines(usage: &mut Usage) -> Vec<Line<'static>> {
     let grain = usage.grain;
     let error = usage.error.clone();
@@ -692,26 +693,35 @@ pub(crate) fn summary_lines(usage: &mut Usage) -> Vec<Line<'static>> {
         }
         lines.push(Line::from(mean));
     }
-    // The shares compare the models, so they are of all models always.
+    // The shares compare the models, so they are of all models always. A
+    // selected model comes first in the color of its tab. The others are dim.
     let all = grouped(every_model, |_| String::new());
     let (models, generated) = all
         .first()
         .map_or((&[][..], 0), |row| (row.models.as_slice(), row.total.generated));
-    let shares: Vec<String> = models
-        .iter()
-        .map(|(model, counts)| {
+    let mut models: Vec<&(String, Counts)> = models.iter().collect();
+    models.sort_by_key(|(name, _)| Some(name) != model.as_ref());
+    let mut shares = vec![Span::styled(" models    ", DIM)];
+    for (at, (name, counts)) in models.into_iter().enumerate() {
+        let style = match &model {
+            None => Style::new(),
+            Some(selected) if selected == name => CYAN.patch(bold),
+            Some(_) => DIM,
+        };
+        if at > 0 {
+            shares.push(Span::styled(" · ", DIM));
+        }
+        shares.push(Span::styled(
             format!(
                 "{} {} ({}%)",
-                middle_elide(model, MODEL_NAME_MAX),
+                middle_elide(name, MODEL_NAME_MAX),
                 human_count(counts.generated),
                 percent(counts.generated, generated)
-            )
-        })
-        .collect();
-    lines.push(Line::from(vec![
-        Span::styled(" models    ", DIM),
-        Span::raw(shares.join(" · ")),
-    ]));
+            ),
+            style,
+        ));
+    }
+    lines.push(Line::from(shares));
     if let Some(reason) = error {
         lines.push(Line::from(Span::styled(
             format!(" journal: {reason} — showing the stored totals"),

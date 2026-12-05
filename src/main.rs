@@ -234,6 +234,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             tui.app.usage.apply(message);
         }
         tui.app.usage.save(false);
+        // Name the backend a probe already proved, so the stats pane shows it
+        // while the stream is still running.
+        tui.app.apply_backend_verdicts();
         // Feed the token-rate meters before drawing, so the header shows the
         // throughput of the packets that just arrived.
         tui.app.sample_rates(Instant::now());

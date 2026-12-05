@@ -1025,6 +1025,70 @@ fn request_user_agent_labels_the_chat_and_the_stats_line() {
 }
 
 #[test]
+fn a_proved_server_names_the_backend_while_the_stream_runs() {
+    let mut app = App::new();
+    app.packet(request_start(5000, &[]));
+    app.packet(request_body(
+        5000,
+        json!({"model": "qwen3.8", "messages": [{"role": "user", "content": "hi"}]}),
+    ));
+    // The stream is running. Its chunks do not name the backend; that marker
+    // arrives only in the final chunk.
+    app.packet(response_packet(
+        5000,
+        delta_response("c1", json!({"content": "thinking"}), None),
+    ));
+    assert!(app.chats[0].backend.is_none());
+    assert!(stats_text(&app.chats[0]).contains("Finish: streaming"));
+
+    // The probe proves the server the stream talks to.
+    app.llamacpp.merge(report(
+        "127.0.0.1:8080",
+        Ok(Info {
+            models: vec![loaded("tiny", 1, 2)],
+            note: None,
+        }),
+    ));
+    app.apply_backend_verdicts();
+
+    assert_eq!(app.chats[0].backend.as_deref(), Some("llama.cpp"));
+    let stats = stats_text(&app.chats[0]);
+    assert!(
+        stats.contains("Backend: llama.cpp"),
+        "the stats pane names the backend before the stream ends: {stats}"
+    );
+}
+
+#[test]
+fn a_wire_marker_wins_over_the_probe_verdict() {
+    let mut app = App::new();
+    app.packet(request_start(5000, &[]));
+    app.packet(request_body(
+        5000,
+        json!({"model": "qwen3.8", "messages": [{"role": "user", "content": "hi"}]}),
+    ));
+    // A chunk that already names the backend on the wire.
+    app.packet(response_packet(
+        5000,
+        json!({"id": "c1", "choices": [], "prompt_eval_count": 42}),
+    ));
+    assert_eq!(app.chats[0].backend.as_deref(), Some("ollama"));
+    app.llamacpp.merge(report(
+        "127.0.0.1:8080",
+        Ok(Info {
+            models: vec![loaded("tiny", 1, 2)],
+            note: None,
+        }),
+    ));
+    app.apply_backend_verdicts();
+    assert_eq!(
+        app.chats[0].backend.as_deref(),
+        Some("ollama"),
+        "the marker seen on the wire is not replaced by the verdict"
+    );
+}
+
+#[test]
 fn header_thread_id_groups_requests_across_connections() {
     let mut app = App::new();
     app.packet(request_start(5000, &[("x-session-id", "thread-abcdefgh")]));
@@ -1867,6 +1931,37 @@ fn a_server_that_denies_being_llama_cpp_is_not_asked_again() {
             .is_empty()
     );
     assert_eq!(plugin.slots(), None);
+}
+
+#[test]
+fn a_proved_endpoint_stays_proved_until_denied() {
+    let mut plugin = LlamaCpp::default();
+    assert!(
+        !plugin.is_llamacpp_endpoint("127.0.0.1:7070"),
+        "an endpoint that was never asked is not proved"
+    );
+    plugin.merge(report(
+        "127.0.0.1:7070",
+        Ok(Info {
+            models: vec![loaded("tiny", 1, 2)],
+            note: None,
+        }),
+    ));
+    assert!(plugin.is_llamacpp_endpoint("127.0.0.1:7070"));
+    // A lost answer is not a denial: the server keeps its verdict.
+    plugin.merge(report(
+        "127.0.0.1:7070",
+        Err("127.0.0.1:7070: connection refused".into()),
+    ));
+    assert!(
+        plugin.is_llamacpp_endpoint("127.0.0.1:7070"),
+        "a quiet server stays proved"
+    );
+    plugin.merge(report("127.0.0.1:7070", Err(NOT_LLAMACPP.into())));
+    assert!(
+        !plugin.is_llamacpp_endpoint("127.0.0.1:7070"),
+        "a denial is final"
+    );
 }
 
 #[test]

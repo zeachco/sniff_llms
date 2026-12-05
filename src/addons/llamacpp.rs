@@ -649,6 +649,17 @@ impl LlamaCpp {
             .count()
     }
 
+    /// True when a successful probe proved this endpoint to be a llama.cpp
+    /// server. A stream only names itself in its final chunk, so this verdict
+    /// is what lets the chat show its backend while it is still streaming. A
+    /// server that goes quiet keeps its last answer and stays proved; only a
+    /// denial is final.
+    pub(crate) fn is_llamacpp_endpoint(&self, endpoint: &str) -> bool {
+        self.servers
+            .get(endpoint)
+            .is_some_and(|server| server.info.is_some() && !server.denied)
+    }
+
     /// The plugin's header rows: one per loaded model, with its slot bar and
     /// its slot graph. `rate` reports what the sessions on an endpoint produce,
     /// in tokens per second.

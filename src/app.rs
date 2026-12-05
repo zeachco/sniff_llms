@@ -164,6 +164,23 @@ impl App {
             .map(Chat::out_tokens)
             .sum()
     }
+    /// Fill in the backend a probe already proved. A stream names its backend
+    /// only in its final chunk (llama.cpp's `timings`), so without this the
+    /// stats pane would stay silent about it for the whole of a long stream.
+    /// A marker seen on the wire still wins: this never overwrites one.
+    pub(crate) fn apply_backend_verdicts(&mut self) {
+        for chat in &mut self.chats {
+            if chat.backend.is_some() {
+                continue;
+            }
+            let Some(endpoint) = chat.server.as_deref() else {
+                continue;
+            };
+            if self.llamacpp.is_llamacpp_endpoint(endpoint) {
+                chat.backend = Some("llama.cpp".into());
+            }
+        }
+    }
     /// Feed the throughput meters. Once per frame, so the header shows the mean
     /// over the window instead of the last frame's burst, and a chat that
     /// closed cannot make the rate go negative.

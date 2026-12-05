@@ -1,5 +1,6 @@
 //! Keyboard and mouse handling.
 
+use crate::addons::usage::Column;
 use crate::app::App;
 use crate::namer::{NameResult, name_prompt, run_namer};
 use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
@@ -85,6 +86,12 @@ fn handle_usage_mouse(app: &mut App, kind: MouseEventKind, at: Position) {
         MouseEventKind::Down(MouseButton::Left) => {
             if let Some((_, grain)) = app.usage_tab_hits.iter().find(|(hit, _)| hit.contains(at)) {
                 app.usage.select(*grain);
+                app.usage.focus(Column::Period);
+            } else if let Some((_, model)) =
+                app.usage_model_hits.iter().find(|(hit, _)| hit.contains(at))
+            {
+                app.usage.select_model(model.clone());
+                app.usage.focus(Column::Model);
             }
         }
         MouseEventKind::ScrollUp => scroll_usage(app, false, WHEEL_ROWS),
@@ -102,13 +109,17 @@ fn scroll_usage(app: &mut App, down: bool, rows: u16) {
     };
 }
 
-/// Keys while the stats view is open: the arrows pick the period length, the
-/// page keys scroll the table, Esc goes back to the chats.
+/// Keys while the stats view is open: `g` shows the model column, the left
+/// and right arrows pick a column, the up and down arrows pick a tab in it,
+/// the page keys scroll the table, Esc goes back to the chats.
 fn handle_usage_key(app: &mut App, code: KeyCode) {
     let page = app.usage_rows.saturating_sub(1).max(1);
     match code {
-        KeyCode::Up => app.usage.select(app.usage.grain.step(false)),
-        KeyCode::Down => app.usage.select(app.usage.grain.step(true)),
+        KeyCode::Up => app.usage.step(false),
+        KeyCode::Down => app.usage.step(true),
+        KeyCode::Left => app.usage.focus(Column::Period),
+        KeyCode::Right => app.usage.focus(Column::Model),
+        KeyCode::Char('g') => app.usage.toggle_models(),
         KeyCode::PageUp => scroll_usage(app, false, page),
         KeyCode::PageDown => scroll_usage(app, true, page),
         KeyCode::Home => app.usage.scroll = 0,
@@ -280,6 +291,8 @@ pub(crate) fn handle_event(
     name_tx: &mpsc::Sender<NameResult>,
 ) -> bool {
     let code = match event {
+        // The keymap modal covers the view: the mouse must not reach it.
+        Event::Mouse(_) if app.help => return true,
         Event::Mouse(mouse) => {
             handle_mouse(app, mouse);
             return true;
@@ -287,6 +300,13 @@ pub(crate) fn handle_event(
         Event::Key(k) if k.kind == KeyEventKind::Press => k.code,
         _ => return true,
     };
+    // The keymap modal takes every key. Esc closes it, and so does `?`.
+    if app.help {
+        if matches!(code, KeyCode::Esc | KeyCode::Char('?')) {
+            app.help = false;
+        }
+        return true;
+    }
     if app.rename.is_some() {
         handle_rename_key(app, code);
         return true;

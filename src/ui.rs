@@ -2,6 +2,7 @@
 
 pub(crate) mod body;
 pub(crate) mod header;
+pub(crate) mod help;
 pub(crate) mod tab_bar;
 pub(crate) mod timeline;
 pub(crate) mod usage;
@@ -19,9 +20,6 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Paragraph, Wrap};
-
-/// The keymap shown by the `?` panel; one wrap-friendly line.
-const HELP_TEXT: &str = " ←/→ chat · / filter · n next running · ↑/↓ scroll · PgUp/PgDn page · Home top · End follow · wheel body or timeline · click a tab or timeline row · x close · X clean finished · m merge into left · g group · u ungroup · t requests on/off · s llama.cpp slots on/off · S or click the header: usage stats (↑/↓ period, Esc back) · d dump · o open transcript · a auto-clean · r rename · R ai-name · ? help · q quit ";
 
 impl SegKind {
     fn color(self) -> Color {
@@ -59,27 +57,31 @@ pub(crate) fn draw(frame: &mut ratatui::Frame, app: &mut App) {
     // selection on a chat the filter keeps, whatever changed.
     app.select_visible();
     let header_lines = header::lines(app, areas_width as usize);
-    // The keymap panel takes as many bottom rows as the wrapped help text
-    // needs; the status message has the single row otherwise.
-    let help = if app.help { help_rows(areas_width) } else { STATUS_ROWS };
+    // The stats view is for the whole machine, not for one chat: it takes the
+    // rows of the tab bar too.
+    let tab_bar = if app.usage.open { 0 } else { TAB_BAR_ROWS };
     let areas = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(header_lines.len() as u16),
-            Constraint::Length(TAB_BAR_ROWS),
+            Constraint::Length(tab_bar),
             Constraint::Min(1),
-            Constraint::Length(help),
+            Constraint::Length(STATUS_ROWS),
         ])
         .split(frame.area());
     frame.render_widget(Paragraph::new(Text::from(header_lines)), areas[0]);
     app.header_area = areas[0];
-    render_tab_bar(frame, app, areas[1]);
     if app.usage.open {
-        // The stats view takes the place of the chat panes.
+        // The stats view takes the place of the tab bar and of the chat
+        // panes. No tab is on the screen, so no click can select one.
+        app.tab_area = Rect::default();
+        app.tab_hits.clear();
         usage::render(frame, app, areas[2]);
         render_footer(frame, app, areas[3]);
+        render_help(frame, app);
         return;
     }
+    render_tab_bar(frame, app, areas[1]);
     let timeline_width = (areas[2].width / 3).clamp(24, 36);
     let content = Layout::default()
         .direction(Direction::Horizontal)
@@ -87,6 +89,14 @@ pub(crate) fn draw(frame: &mut ratatui::Frame, app: &mut App) {
         .split(areas[2]);
     render_chat_panes(frame, app, &content);
     render_footer(frame, app, areas[3]);
+    render_help(frame, app);
+}
+
+/// The keymap modal, over the whole view, while it is open.
+fn render_help(frame: &mut ratatui::Frame, app: &App) {
+    if app.help {
+        help::render(frame, frame.area());
+    }
 }
 
 /// The tab bar: one item per chat the filter keeps, its line and hitboxes
@@ -150,15 +160,9 @@ fn render_tab_bar(frame: &mut ratatui::Frame, app: &mut App, area: Rect) {
     );
 }
 
-/// The footer: the status line, wrapped while the keymap panel is open.
+/// The footer: the status line.
 fn render_footer(frame: &mut ratatui::Frame, app: &mut App, area: Rect) {
-    let status = Paragraph::new(status_bar(app, area.width));
-    let status = if app.help {
-        status.wrap(Wrap { trim: false })
-    } else {
-        status
-    };
-    frame.render_widget(status, area);
+    frame.render_widget(Paragraph::new(status_bar(app, area.width)), area);
 }
 
 /// Render the timeline/stats/body panes for the selected chat, and record the
@@ -284,44 +288,14 @@ fn body_title(c: &Chat) -> Line<'static> {
     Line::from(title)
 }
 
-/// Rows the keymap panel needs at this width. The help text is one long line
-/// that wraps, so a narrow terminal needs more rows for it. Seven at most: below
-/// that the tail of the keymap is clipped rather than squeezing the body away.
 /// Rows the bordered tab bar block always takes.
 const TAB_BAR_ROWS: u16 = 3;
-/// Rows the footer takes while the help panel is closed: the status line only.
+/// Rows the footer takes: the status line only.
 const STATUS_ROWS: u16 = 1;
-/// Narrowest width the wrap math assumes: below it the panel is already at its
-/// minimum, so the tail of the keymap is clipped.
-const HELP_MIN_WIDTH: usize = 20;
-/// Most rows the keymap panel may take; beyond that the body would starve.
-const HELP_MAX_ROWS: usize = 7;
-/// Fewest rows the keymap panel takes, even for a wide terminal.
-const HELP_MIN_ROWS: usize = 2;
 
-fn help_rows(width: u16) -> u16 {
-    let width = usize::from(width.max(HELP_MIN_WIDTH as u16));
-    let mut rows = 1usize;
-    let mut used = 0usize;
-    for word in HELP_TEXT.split(' ') {
-        let word = word.chars().count();
-        // A word starts a new row when it no longer fits behind a space.
-        let gap = usize::from(used > 0);
-        if used > 0 && used + gap + word > width {
-            rows += 1;
-            used = word;
-        } else {
-            used += gap + word;
-        }
-    }
-    let clamped = rows.clamp(HELP_MIN_ROWS, HELP_MAX_ROWS);
-    u16::try_from(clamped).unwrap_or(HELP_MAX_ROWS as u16)
-}
-
-/// The footer: the rename editor or the filter prompt when active, the keymap
-/// while the help is open, the status message otherwise. The message gets the whole width when
-/// the help is closed, so long paths and ids are not truncated on narrow
-/// terminals; when the help is open the footer grows to `help_rows` rows.
+/// The footer: the rename editor or the filter prompt when active, the status
+/// message otherwise. The message gets the whole width, so long paths and ids
+/// are not truncated on narrow terminals.
 pub(crate) fn status_bar(app: &App, width: u16) -> Text<'static> {
     if let Some(buf) = app.rename.as_ref() {
         return Text::from(Line::from(vec![
@@ -347,10 +321,12 @@ pub(crate) fn status_bar(app: &App, width: u16) -> Text<'static> {
             Span::styled("│ name, id, model, client or backend · Enter=keep  Esc=clear", DIM),
         ]));
     }
-    if app.help {
-        return Text::from(Line::from(Span::raw(HELP_TEXT)));
-    }
-    let hint = " ? keys";
+    // The stats view names its own keys: the model column is hidden at first.
+    let hint = if app.usage.open {
+        " g models · ←/→ column · Esc back · ? keys"
+    } else {
+        " ? keys"
+    };
     let status = format!(" {}", app.status);
     let pad = width.saturating_sub((status.chars().count() + hint.chars().count()) as u16);
     let mut line = vec![Span::raw(status)];

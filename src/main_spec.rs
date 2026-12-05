@@ -472,7 +472,7 @@ fn draw_shows_only_the_tabs_that_match_the_filter() {
     assert!(screen.contains("no chat matches the filter"), "{screen}");
     assert!(screen.contains("(no chat)"), "the timeline is empty: {screen}");
     assert!(screen.contains("No chat matches the filter."), "{screen}");
-    assert!(!screen.contains(" stats "), "no pane of a hidden chat: {screen}");
+    assert!(!screen.contains("┌ stats "), "no pane of a hidden chat: {screen}");
     assert_eq!(app.shown(), None);
 
     // A key must not change a chat the user cannot see.
@@ -1587,10 +1587,11 @@ fn status_line_shows_the_message_and_a_keys_hint() {
     let line = status_bar(&app, 100).to_string();
     assert!(line.contains("captured abc"), "{line}");
     assert!(line.contains("? keys"), "{line}");
-    app.help = true;
-    let help = status_bar(&app, 100).to_string();
-    assert!(help.contains("q quit"), "the help panel lists the keys: {help}");
-    assert!(!help.contains("captured abc"), "the help replaces the message");
+    // The stats view names its own keys in the hint.
+    app.usage.open = true;
+    let line = status_bar(&app, 100).to_string();
+    assert!(line.contains("captured abc"), "{line}");
+    assert!(line.contains("g models"), "{line}");
 }
 
 // -------------------------------------------------- throughput (rate.rs)
@@ -2280,10 +2281,10 @@ fn draw_puts_the_header_above_the_tabs() {
     );
 }
 
-/// The keymap panel must show its last key, not clip it: the help text is one
-/// long line that wraps, and the panel reserves the rows the wrap needs.
+/// The keymap modal must show its last key, not clip it, also on a small
+/// terminal. Esc closes it, and no other key goes through it.
 #[test]
-fn the_keymap_panel_grows_to_fit_the_help_text() {
+fn the_keymap_modal_shows_every_key_and_esc_closes_it() {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -2303,8 +2304,7 @@ fn the_keymap_panel_grows_to_fit_the_help_text() {
                     .to_string()
             })
             .collect();
-        // The panel wraps, so compare on one line: a phrase may break across
-        // two rows.
+        // Compare with single spaces: the modal pads the key of each line.
         let shown: String = rows
             .join(" ")
             .split_whitespace()
@@ -2316,11 +2316,47 @@ fn the_keymap_panel_grows_to_fit_the_help_text() {
             rows.join("\n")
         );
         assert!(
-            shown.contains("s llama.cpp slots on/off"),
+            shown.contains("g model column"),
             "width {width}: the new key is not listed\n{}",
             rows.join("\n")
         );
+        assert!(shown.contains("? keys"), "width {width}: the status line stays");
     }
+
+    use crate::input::handle_event;
+    use crossterm::event::{Event, KeyCode, KeyEvent};
+    let (name_tx, _name_rx) = std::sync::mpsc::channel();
+    let key = |code| Event::Key(KeyEvent::from(code));
+    let mut app = App::new();
+    handle_event(&mut app, key(KeyCode::Char('?')), &name_tx);
+    assert!(app.help);
+    // The modal takes the keys: `S` does not open the stats view behind it,
+    // and `q` does not quit.
+    handle_event(&mut app, key(KeyCode::Char('S')), &name_tx);
+    assert!(!app.usage.open);
+    assert!(handle_event(&mut app, key(KeyCode::Char('q')), &name_tx));
+    assert!(app.help);
+    handle_event(&mut app, key(KeyCode::Esc), &name_tx);
+    assert!(!app.help);
+}
+
+#[test]
+fn the_stats_view_has_no_tab_bar() {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let mut app = app_with_three_backends();
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    assert!(terminal.backend().to_string().contains("llama.cpp conversations"));
+    assert!(!app.tab_hits.is_empty());
+
+    app.usage.open = true;
+    terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    let screen = terminal.backend().to_string();
+    assert!(!screen.contains("llama.cpp conversations"), "{screen}");
+    assert!(screen.contains("┌ period "), "{screen}");
+    assert!(app.tab_hits.is_empty(), "no hidden tab takes a click");
 }
 
 // ------------------------------------------------------------- claude code
@@ -2775,4 +2811,150 @@ fn the_session_index_names_the_session() {
     assert_eq!(session_name("missing", &dir), None);
     assert_eq!(session_name("01a22fcc-4c10", &dir.join("nowhere")), None);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// -------------------------------------------------------------- stats view
+
+use crate::addons::usage::{Column, Counts, Grain, Message, Sample};
+
+/// An app with the stats view open and two models: `big` generated most.
+fn app_with_usage() -> App {
+    let mut app = App::new();
+    let samples = [
+        ("2026-12-01T10", "small", 10),
+        ("2026-12-03T09", "big", 500),
+        ("2026-12-04T17", "big", 300),
+        ("2026-12-04T17", "small", 20),
+    ];
+    for (hour, model, generated) in samples {
+        app.usage.apply(Message::Sample(Sample {
+            hour: hour.into(),
+            model: model.into(),
+            counts: Counts {
+                requests: 1,
+                prompt: 5,
+                generated,
+            },
+        }));
+    }
+    app.usage.open = true;
+    app
+}
+
+#[test]
+fn stats_view_all_time_is_one_row_for_the_whole_history() {
+    let mut app = app_with_usage();
+    app.usage.select(Grain::All);
+    let rows = app.usage.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].period, "all time");
+    assert_eq!(rows[0].total.generated, 830);
+    // The period column ends with it, and the ends do not wrap.
+    assert_eq!(Grain::Month.step(true), Grain::All);
+    assert_eq!(Grain::All.step(true), Grain::All);
+    assert_eq!(Grain::Hour.step(false), Grain::Hour);
+}
+
+#[test]
+fn stats_view_g_adds_a_model_column_that_filters_the_table() {
+    use crate::input::handle_event;
+    use crossterm::event::{Event, KeyCode, KeyEvent};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let mut app = app_with_usage();
+    let (name_tx, _name_rx) = std::sync::mpsc::channel();
+    let key = |code| Event::Key(KeyEvent::from(code));
+    let press = |app: &mut App, code| handle_event(app, key(code), &name_tx);
+
+    // Without the column, the right arrow has no column to go to.
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.usage.focus, Column::Period);
+
+    press(&mut app, KeyCode::Char('g'));
+    assert!(app.usage.by_model);
+    assert_eq!(app.usage.focus, Column::Model);
+    assert_eq!(app.usage.model, None, "all models is the last tab");
+    assert_eq!(app.usage.rows().len(), 3);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.usage.model, None, "the end does not wrap");
+
+    // Up goes through the models, the last of the alphabet first.
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.usage.model.as_deref(), Some("small"));
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.usage.model.as_deref(), Some("big"));
+    assert_eq!(app.usage.grain, Grain::Day, "the period column did not move");
+    let rows = app.usage.rows();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].total.generated, 300);
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.usage.model.as_deref(), Some("big"), "the end does not wrap");
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.usage.model.as_deref(), Some("small"));
+
+    // Left gives the arrows to the period column. The model filter stays.
+    press(&mut app, KeyCode::Left);
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.usage.grain, Grain::Hour);
+    assert_eq!(app.usage.model.as_deref(), Some("small"));
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.usage.focus, Column::Model);
+
+    let mut terminal = Terminal::new(TestBackend::new(120, 20)).unwrap();
+    terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    let screen = terminal.backend().to_string();
+    assert!(screen.contains("┌ period "), "{screen}");
+    assert!(screen.contains("┌ model "), "{screen}");
+    assert!(screen.contains("all models"), "{screen}");
+    assert!(screen.contains("▸ small"), "{screen}");
+    assert!(screen.contains("usage · per hour · small · 2 rows"), "{screen}");
+
+    // A click on a model tab selects it.
+    let (hit, _) = app.usage_model_hits[0].clone();
+    let click = Event::Mouse(crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        column: hit.x + 1,
+        row: hit.y,
+        modifiers: crossterm::event::KeyModifiers::NONE,
+    });
+    handle_event(&mut app, click, &name_tx);
+    assert_eq!(app.usage.model.as_deref(), Some("big"));
+
+    // `g` again hides the column and counts all models again.
+    handle_event(&mut app, key(KeyCode::Char('g')), &name_tx);
+    assert!(!app.usage.by_model);
+    assert_eq!(app.usage.model, None);
+    assert_eq!(app.usage.focus, Column::Period);
+    terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    assert!(!terminal.backend().to_string().contains("┌ model "));
+    assert!(app.usage_model_hits.is_empty());
+}
+
+#[test]
+fn the_header_rate_does_not_count_external_backends() {
+    let mut app = App::new();
+    let answer = || json!({"content": "hello world, this is an answer"});
+    app.response("f1", delta_response("local", answer(), None));
+    app.response("f2", delta_response("remote", answer(), None));
+    app.response("f3", delta_response("unknown", answer(), None));
+    app.chats[0].backend = Some("llama.cpp".into());
+    app.chats[1].backend = Some("anthropic".into());
+    assert!(!app.chats[0].is_external());
+    assert!(app.chats[1].is_external());
+    // llama.cpp names itself only at the end of a stream.
+    assert!(!app.chats[2].is_external());
+
+    let start = Instant::now();
+    app.sample_rates(start);
+    let before: Vec<u64> = app.chats.iter().map(Chat::out_tokens).collect();
+    // Each chat generates the same text again.
+    app.response("f1", delta_response("local", answer(), None));
+    app.response("f2", delta_response("remote", answer(), None));
+    app.response("f3", delta_response("unknown", answer(), None));
+    app.sample_rates(start + Duration::from_secs(1));
+
+    let grown = |index: usize| app.chats[index].out_tokens() - before[index];
+    assert!(grown(1) > 0, "the external chat did generate");
+    assert_eq!(app.tokens_seen(), grown(0) + grown(2));
 }

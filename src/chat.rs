@@ -117,6 +117,13 @@ impl Chat {
     pub(crate) fn chunks(&self) -> usize {
         self.turns.iter().map(|t| t.chunks).sum()
     }
+    /// True when a known backend that is not llama.cpp answers this chat: the
+    /// APIs of Codex and Claude Code, OpenRouter, Ollama. A chat with no known
+    /// backend is not external: llama.cpp can name itself only at the end of
+    /// a stream.
+    pub(crate) fn is_external(&self) -> bool {
+        self.backend.as_deref().is_some_and(|backend| backend != "llama.cpp")
+    }
     /// Estimated output tokens of this chat, at the same four characters per
     /// token as the timeline. Monotonic while the chat is open, so the
     /// throughput meter can difference it between frames.

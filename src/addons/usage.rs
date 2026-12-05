@@ -18,7 +18,8 @@ use crate::style::{CYAN, DIM, YELLOW};
 use crate::text::{human_count, middle_elide};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use std::collections::{BTreeMap, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -41,7 +42,7 @@ const BAR_CELLS: usize = 10;
 /// Models named on one table row; the others are in the row total only.
 const ROW_MODELS: usize = 3;
 /// Longest model name on a table row before it is middle-elided.
-const MODEL_NAME_MAX: usize = 24;
+pub(crate) const MODEL_NAME_MAX: usize = 24;
 /// Hours in a mean month: 365.25 days / 12.
 const MONTH_HOURS: f64 = 730.5;
 
@@ -294,6 +295,8 @@ fn day_and_hour(hour: &str) -> Option<(i64, i64)> {
 /// How the table groups the hours.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Grain {
+    /// The whole history as one period.
+    All,
     Month,
     Week,
     Day,
@@ -301,11 +304,14 @@ pub(crate) enum Grain {
 }
 
 impl Grain {
-    /// The order of the vertical tabs.
-    pub(crate) const ALL: [Grain; 4] = [Grain::Month, Grain::Week, Grain::Day, Grain::Hour];
+    /// The order of the vertical tabs: the shortest period first, the whole
+    /// history last.
+    pub(crate) const ALL: [Grain; 5] =
+        [Grain::Hour, Grain::Day, Grain::Week, Grain::Month, Grain::All];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Grain::All => "all time",
             Grain::Month => "month",
             Grain::Week => "week",
             Grain::Day => "day",
@@ -322,19 +328,29 @@ impl Grain {
         };
         Grain::ALL[next]
     }
-    /// Hours in one period, for the mean rate.
-    fn hours(self) -> f64 {
+    /// The words of the view title: `per day`, or `all time`.
+    pub(crate) fn heading(self) -> String {
         match self {
-            Grain::Month => MONTH_HOURS,
-            Grain::Week => 168.0,
-            Grain::Day => 24.0,
-            Grain::Hour => 1.0,
+            Grain::All => self.label().to_owned(),
+            _ => format!("per {}", self.label()),
+        }
+    }
+    /// Hours in one period, for the mean rate. `None` for the whole history:
+    /// it has no mean per period.
+    fn hours(self) -> Option<f64> {
+        match self {
+            Grain::All => None,
+            Grain::Month => Some(MONTH_HOURS),
+            Grain::Week => Some(168.0),
+            Grain::Day => Some(24.0),
+            Grain::Hour => Some(1.0),
         }
     }
     /// The period an hour belongs to, as a label that sorts by time. A week
     /// is named by its Monday.
     pub(crate) fn period(self, hour: &str) -> String {
         match self {
+            Grain::All => self.label().to_owned(),
             Grain::Month => hour.get(..7).unwrap_or(hour).to_owned(),
             Grain::Day => hour.get(..10).unwrap_or(hour).to_owned(),
             Grain::Hour => format!("{}h", hour.replace('T', " ")),
@@ -394,12 +410,39 @@ fn grouped(hours: &Hours, key: impl Fn(&str) -> String) -> Vec<Row> {
         .collect()
 }
 
+/// The totals of one model, or all the totals when no model is given.
+fn of_model<'a>(hours: &'a Hours, model: Option<&str>) -> Cow<'a, Hours> {
+    match model {
+        None => Cow::Borrowed(hours),
+        Some(model) => Cow::Owned(
+            hours
+                .iter()
+                .filter(|((_, name), _)| name == model)
+                .map(|(key, counts)| (key.clone(), *counts))
+                .collect(),
+        ),
+    }
+}
+
+/// A column of vertical tabs in the stats view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Column {
+    Period,
+    Model,
+}
+
 /// The usage plugin's state: the totals, and the stats view that shows them.
 pub(crate) struct Usage {
     /// The stats view is shown instead of the chat panes.
     pub(crate) open: bool,
-    /// The selected vertical tab.
+    /// The selected tab of the period column.
     pub(crate) grain: Grain,
+    /// The model column is shown. `g` changes this.
+    pub(crate) by_model: bool,
+    /// The selected tab of the model column. `None` is all models.
+    pub(crate) model: Option<String>,
+    /// The column the up and down arrows move in.
+    pub(crate) focus: Column,
     /// First table row shown.
     pub(crate) scroll: u16,
     /// What the store held when the program started.
@@ -422,6 +465,9 @@ impl Default for Usage {
         Self {
             open: false,
             grain: Grain::Day,
+            by_model: false,
+            model: None,
+            focus: Column::Period,
             scroll: 0,
             stored: Hours::new(),
             journal: Hours::new(),
@@ -491,10 +537,65 @@ impl Usage {
             self.scroll = 0;
         }
     }
-    /// The table rows of the selected tab, the newest period first.
+    pub(crate) fn select_model(&mut self, model: Option<String>) {
+        if model != self.model {
+            self.model = model;
+            self.scroll = 0;
+        }
+    }
+    /// Show or hide the model column. The shown column gets the arrows. The
+    /// hidden column filters nothing: all models are counted again.
+    pub(crate) fn toggle_models(&mut self) {
+        self.by_model = !self.by_model;
+        if self.by_model {
+            self.focus = Column::Model;
+        } else {
+            self.focus = Column::Period;
+            self.select_model(None);
+        }
+    }
+    /// Give the arrows to a column. The model column must be shown.
+    pub(crate) fn focus(&mut self, column: Column) {
+        if column == Column::Period || self.by_model {
+            self.focus = column;
+        }
+    }
+    /// The tab above (`down` false) or below in the focused column. The ends
+    /// do not wrap.
+    pub(crate) fn step(&mut self, down: bool) {
+        match self.focus {
+            Column::Period => self.select(self.grain.step(down)),
+            Column::Model => {
+                // One tab per model, then the tab of all models.
+                let models = self.models();
+                let at = self
+                    .model
+                    .as_ref()
+                    .and_then(|model| models.iter().position(|name| name == model))
+                    .unwrap_or(models.len());
+                let next = if down {
+                    (at + 1).min(models.len())
+                } else {
+                    at.saturating_sub(1)
+                };
+                self.select_model(models.get(next).cloned());
+            }
+        }
+    }
+    /// The models of the whole history, in alphabetical order. Capital
+    /// letters do not change the order.
+    pub(crate) fn models(&mut self) -> Vec<String> {
+        let names: BTreeSet<&String> = self.hours().keys().map(|(_, model)| model).collect();
+        let mut names: Vec<String> = names.into_iter().cloned().collect();
+        names.sort_by_key(|name| (name.to_lowercase(), name.clone()));
+        names
+    }
+    /// The table rows of the selected tabs, the newest period first.
     pub(crate) fn rows(&mut self) -> Vec<Row> {
         let grain = self.grain;
-        let mut rows = grouped(self.hours(), |hour| grain.period(hour));
+        let model = self.model.clone();
+        let hours = of_model(self.hours(), model.as_deref());
+        let mut rows = grouped(&hours, |hour| grain.period(hour));
         rows.reverse();
         rows
     }
@@ -531,11 +632,15 @@ fn percent(part: u64, whole: u64) -> u64 {
 
 /// The global lines above the table: the whole history, its mean rate per
 /// period of the selected tab, the busiest period, and the share of each model.
+/// A selected model limits the first two lines to that model.
 pub(crate) fn summary_lines(usage: &mut Usage) -> Vec<Line<'static>> {
     let grain = usage.grain;
     let error = usage.error.clone();
-    let rows = grouped(usage.hours(), |hour| grain.period(hour));
-    let hours = usage.hours();
+    let model = usage.model.clone();
+    let every_model = usage.hours();
+    let hours = of_model(every_model, model.as_deref());
+    let hours = hours.as_ref();
+    let rows = grouped(hours, |hour| grain.period(hour));
     let Some(span) = span_hours(hours) else {
         let unit = env::var("SNIFF_USAGE_UNIT").unwrap_or_else(|_| DEFAULT_UNIT.into());
         let message = match error {
@@ -544,8 +649,10 @@ pub(crate) fn summary_lines(usage: &mut Usage) -> Vec<Line<'static>> {
         };
         return vec![Line::from(Span::styled(message, DIM))];
     };
-    let all = grouped(hours, |_| String::new());
-    let total = all.first().map(|row| row.total).unwrap_or_default();
+    let total = grouped(hours, |_| String::new())
+        .first()
+        .map(|row| row.total)
+        .unwrap_or_default();
     let since = hours
         .first_key_value()
         .map(|((hour, _), _)| Grain::Hour.period(hour))
@@ -561,29 +668,35 @@ pub(crate) fn summary_lines(usage: &mut Usage) -> Vec<Line<'static>> {
         )),
         Span::styled(format!(" · since {since} · {:.1} days", span / 24.0), DIM),
     ])];
-    let scale = grain.hours() / span;
-    let rate = |count: u64| human_count((count as f64 * scale).round() as u64);
-    let mut mean = vec![
-        Span::styled(format!(" per {:<6}", grain.label()), DIM),
-        Span::styled(format!("≈ {} generated", rate(total.generated)), YELLOW),
-        Span::raw(format!(
-            " · {} prompt · {} requests",
-            rate(total.prompt),
-            rate(total.requests)
-        )),
-    ];
-    if let Some(peak) = rows.iter().max_by_key(|row| row.total.generated) {
-        mean.push(Span::styled(
-            format!(
-                " · peak {} in {}",
-                human_count(peak.total.generated),
-                peak.period
-            ),
-            DIM,
-        ));
+    if let Some(period_hours) = grain.hours() {
+        let scale = period_hours / span;
+        let rate = |count: u64| human_count((count as f64 * scale).round() as u64);
+        let mut mean = vec![
+            Span::styled(format!(" per {:<6}", grain.label()), DIM),
+            Span::styled(format!("≈ {} generated", rate(total.generated)), YELLOW),
+            Span::raw(format!(
+                " · {} prompt · {} requests",
+                rate(total.prompt),
+                rate(total.requests)
+            )),
+        ];
+        if let Some(peak) = rows.iter().max_by_key(|row| row.total.generated) {
+            mean.push(Span::styled(
+                format!(
+                    " · peak {} in {}",
+                    human_count(peak.total.generated),
+                    peak.period
+                ),
+                DIM,
+            ));
+        }
+        lines.push(Line::from(mean));
     }
-    lines.push(Line::from(mean));
-    let models = all.first().map(|row| row.models.as_slice()).unwrap_or(&[]);
+    // The shares compare the models, so they are of all models always.
+    let all = grouped(every_model, |_| String::new());
+    let (models, generated) = all
+        .first()
+        .map_or((&[][..], 0), |row| (row.models.as_slice(), row.total.generated));
     let shares: Vec<String> = models
         .iter()
         .map(|(model, counts)| {
@@ -591,7 +704,7 @@ pub(crate) fn summary_lines(usage: &mut Usage) -> Vec<Line<'static>> {
                 "{} {} ({}%)",
                 middle_elide(model, MODEL_NAME_MAX),
                 human_count(counts.generated),
-                percent(counts.generated, total.generated)
+                percent(counts.generated, generated)
             )
         })
         .collect();
@@ -610,7 +723,8 @@ pub(crate) fn summary_lines(usage: &mut Usage) -> Vec<Line<'static>> {
 
 /// The table: one line per period, the newest first. The bar compares the
 /// generated tokens of a period with the busiest period of the table.
-pub(crate) fn table_lines(rows: &[Row]) -> Vec<Line<'static>> {
+/// `name_models` adds the models of each period to its line.
+pub(crate) fn table_lines(rows: &[Row], name_models: bool) -> Vec<Line<'static>> {
     let most = rows
         .iter()
         .map(|row| row.total.generated)
@@ -626,10 +740,11 @@ pub(crate) fn table_lines(rows: &[Row]) -> Vec<Line<'static>> {
         .map(|row| {
             let filled = (row.total.generated as f64 * BAR_CELLS as f64 / most as f64).ceil();
             let filled = (filled as usize).min(BAR_CELLS);
+            let named = if name_models { ROW_MODELS } else { 0 };
             let mut models: Vec<String> = row
                 .models
                 .iter()
-                .take(ROW_MODELS)
+                .take(named)
                 .map(|(model, counts)| {
                     format!(
                         "{} {}",
@@ -638,7 +753,7 @@ pub(crate) fn table_lines(rows: &[Row]) -> Vec<Line<'static>> {
                     )
                 })
                 .collect();
-            if row.models.len() > ROW_MODELS {
+            if name_models && row.models.len() > ROW_MODELS {
                 models.push(format!("+{}", row.models.len() - ROW_MODELS));
             }
             Line::from(vec![

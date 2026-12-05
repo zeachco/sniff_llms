@@ -27,7 +27,8 @@ pub(crate) fn lines(app: &App, width: usize) -> Vec<Line<'static>> {
     lines.into_iter().map(|line| fit(line, width)).collect()
 }
 
-/// The first row: total tokens per second across all sessions, its graph, how
+/// The first row: total tokens per second across the sessions that are not
+/// external (see `Chat::is_external`), its graph, how
 /// many sessions are live, and the llama.cpp slot summary.
 fn throughput_line(app: &App) -> Line<'static> {
     let running = app.chats.iter().filter(|chat| chat.is_running()).count();

@@ -89,7 +89,8 @@ pub(crate) struct App {
     /// Flat segment index → display row at which the segment's text starts in
     /// the body panel (after wrapping).
     pub(crate) body_anchors: Vec<usize>,
-    /// Output tokens per second of every open chat, over `RATE_WINDOW`.
+    /// Output tokens per second of every open chat that is not external, over
+    /// `RATE_WINDOW`.
     rate: Meter,
     /// The same for each server endpoint the chats use.
     server_rates: HashMap<String, Meter>,
@@ -110,6 +111,8 @@ pub(crate) struct App {
     /// Last frame's stats view: the hitbox of each vertical tab, and the
     /// rows the table can scroll.
     pub(crate) usage_tab_hits: Vec<(Rect, crate::addons::usage::Grain)>,
+    /// The same for the model column. `None` is the tab of all models.
+    pub(crate) usage_model_hits: Vec<(Rect, Option<String>)>,
     pub(crate) usage_max_scroll: u16,
     pub(crate) usage_rows: u16,
 }
@@ -143,6 +146,7 @@ impl App {
             usage: Usage::default(),
             header_area: Rect::default(),
             usage_tab_hits: Vec::new(),
+            usage_model_hits: Vec::new(),
             usage_max_scroll: 0,
             usage_rows: 0,
         }
@@ -151,9 +155,14 @@ impl App {
     fn index_of(&self, id: &str) -> Option<usize> {
         self.chats.iter().position(|c| c.id() == id)
     }
-    /// Estimated output tokens of every open chat.
+    /// Estimated output tokens of every open chat that is not external: the
+    /// header counts what this machine generates, not what a remote API does.
     fn output_tokens(&self) -> u64 {
-        self.chats.iter().map(Chat::out_tokens).sum()
+        self.chats
+            .iter()
+            .filter(|chat| !chat.is_external())
+            .map(Chat::out_tokens)
+            .sum()
     }
     /// Feed the throughput meters. Once per frame, so the header shows the mean
     /// over the window instead of the last frame's burst, and a chat that
@@ -173,7 +182,8 @@ impl App {
                 .sample(total, now);
         }
     }
-    /// Tokens per second all the open sessions produce right now.
+    /// Tokens per second the open sessions that are not external produce right
+    /// now.
     pub(crate) fn rate(&self) -> f64 {
         self.rate.rate(Instant::now())
     }

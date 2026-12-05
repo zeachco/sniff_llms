@@ -321,9 +321,10 @@ pub(crate) fn status_bar(app: &App, width: u16) -> Text<'static> {
             Span::styled("│ name, id, model, client or backend · Enter=keep  Esc=clear", DIM),
         ]));
     }
-    // The stats view names its own keys: `g` hides or shows the model column.
+    // The stats view names its own keys: Space selects a model, `g` hides or
+    // shows the model column.
     let hint = if app.usage.open {
-        " g models · ←/→ column · Esc back · ? keys"
+        " Space select · g models · Tab column · Esc back · ? keys"
     } else {
         " ? keys"
     };

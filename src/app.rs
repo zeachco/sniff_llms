@@ -111,8 +111,8 @@ pub(crate) struct App {
     /// Last frame's stats view: the hitbox of each vertical tab, and the
     /// rows the table can scroll.
     pub(crate) usage_tab_hits: Vec<(Rect, crate::addons::usage::Grain)>,
-    /// The same for the model column. `None` is the tab of all models.
-    pub(crate) usage_model_hits: Vec<(Rect, Option<String>)>,
+    /// The same for the model column: one hitbox per row, in row order.
+    pub(crate) usage_model_hits: Vec<Rect>,
     pub(crate) usage_max_scroll: u16,
     pub(crate) usage_rows: u16,
 }

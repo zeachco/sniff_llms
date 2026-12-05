@@ -1591,7 +1591,7 @@ fn status_line_shows_the_message_and_a_keys_hint() {
     app.usage.open = true;
     let line = status_bar(&app, 100).to_string();
     assert!(line.contains("captured abc"), "{line}");
-    assert!(line.contains("g models"), "{line}");
+    assert!(line.contains("Space select · g models · Tab column"), "{line}");
 }
 
 // -------------------------------------------------- throughput (rate.rs)
@@ -2842,12 +2842,12 @@ fn app_with_usage() -> App {
 }
 
 #[test]
-fn stats_view_all_time_is_one_row_for_the_whole_history() {
+fn stats_view_forever_is_one_row_for_the_whole_history() {
     let mut app = app_with_usage();
     app.usage.select(Grain::All);
     let rows = app.usage.rows();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].period, "all time");
+    assert_eq!(rows[0].period, "forever");
     assert_eq!(rows[0].total.generated, 830);
     // The period column ends with it, and the ends do not wrap.
     assert_eq!(Grain::Month.step(true), Grain::All);
@@ -2856,7 +2856,7 @@ fn stats_view_all_time_is_one_row_for_the_whole_history() {
 }
 
 #[test]
-fn stats_view_model_column_filters_the_table_and_g_hides_it() {
+fn stats_view_model_column_selects_many_models_and_g_hides_it() {
     use crate::input::handle_event;
     use crossterm::event::{Event, KeyCode, KeyEvent};
     use ratatui::Terminal;
@@ -2866,72 +2866,122 @@ fn stats_view_model_column_filters_the_table_and_g_hides_it() {
     let (name_tx, _name_rx) = std::sync::mpsc::channel();
     let key = |code| Event::Key(KeyEvent::from(code));
     let press = |app: &mut App, code| handle_event(app, key(code), &name_tx);
+    let space = KeyCode::Char(' ');
 
-    // The model column is shown at first. The period column has the arrows.
+    // The model column is shown at first. The period column has the arrows,
+    // and Space does nothing there.
     assert!(app.usage.by_model);
+    assert_eq!(app.usage.focus, Column::Period);
+    press(&mut app, space);
+    assert!(app.usage.off.is_empty(), "all models are selected at first");
+    assert_eq!(app.usage.rows().len(), 3);
+
+    // Tab gives the arrows to the other column, and back.
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.usage.focus, Column::Model);
+    press(&mut app, KeyCode::Tab);
     assert_eq!(app.usage.focus, Column::Period);
     press(&mut app, KeyCode::Right);
     assert_eq!(app.usage.focus, Column::Model);
-    assert_eq!(app.usage.model, None, "all models is the last tab");
-    assert_eq!(app.usage.rows().len(), 3);
-    press(&mut app, KeyCode::Down);
-    assert_eq!(app.usage.model, None, "the end does not wrap");
 
-    // Up goes through the models, the last of the alphabet first.
+    // The arrows move the cursor only. The rows are: big, small, select all,
+    // select none. The ends do not wrap.
+    assert_eq!(app.usage.model_cursor, 0);
     press(&mut app, KeyCode::Up);
-    assert_eq!(app.usage.model.as_deref(), Some("small"));
-    press(&mut app, KeyCode::Up);
-    assert_eq!(app.usage.model.as_deref(), Some("big"));
+    assert_eq!(app.usage.model_cursor, 0);
+    assert!(app.usage.off.is_empty());
+
+    // Space removes the model under the cursor from the selection.
+    press(&mut app, space);
+    assert_eq!(app.usage.selected(), ["small"]);
     assert_eq!(app.usage.grain, Grain::Day, "the period column did not move");
     let rows = app.usage.rows();
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].total.generated, 300);
-    press(&mut app, KeyCode::Up);
-    assert_eq!(app.usage.model.as_deref(), Some("big"), "the end does not wrap");
-    press(&mut app, KeyCode::Down);
-    assert_eq!(app.usage.model.as_deref(), Some("small"));
+    assert_eq!(rows[0].total.generated, 20);
+    // Space again selects it again.
+    press(&mut app, space);
+    assert_eq!(app.usage.selected(), ["big", "small"]);
+    // Enter does what Space does.
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.usage.selected(), ["small"]);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.usage.selected(), ["big", "small"]);
 
-    // Left gives the arrows to the period column. The model filter stays.
+    // `select none`, then one model.
+    for _ in 0..5 {
+        press(&mut app, KeyCode::Down);
+    }
+    assert_eq!(app.usage.model_cursor, 3, "the end does not wrap");
+    press(&mut app, space);
+    assert!(app.usage.selected().is_empty());
+    assert!(app.usage.rows().is_empty());
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Up);
+    press(&mut app, space);
+    assert_eq!(app.usage.selected(), ["small"]);
+
+    // Left gives the arrows to the period column. The selection stays.
     press(&mut app, KeyCode::Left);
     press(&mut app, KeyCode::Up);
     assert_eq!(app.usage.grain, Grain::Hour);
-    assert_eq!(app.usage.model.as_deref(), Some("small"));
-    press(&mut app, KeyCode::Right);
-    assert_eq!(app.usage.focus, Column::Model);
+    assert_eq!(app.usage.selected(), ["small"]);
+    press(&mut app, KeyCode::Tab);
 
     let mut terminal = Terminal::new(TestBackend::new(120, 20)).unwrap();
     terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
     let screen = terminal.backend().to_string();
     assert!(screen.contains("┌ period "), "{screen}");
     assert!(screen.contains("┌ model "), "{screen}");
-    assert!(screen.contains("all models"), "{screen}");
-    assert!(screen.contains("▸ small"), "{screen}");
+    assert!(screen.contains("  [ ] big"), "{screen}");
+    assert!(screen.contains("▸ [x] small"), "{screen}");
+    assert!(screen.contains("select all"), "{screen}");
+    assert!(screen.contains("select none"), "{screen}");
+    assert!(!screen.contains("all models"), "{screen}");
     assert!(screen.contains("usage · per hour · small · 2 rows"), "{screen}");
     // The models line shows the selected model first.
     assert!(screen.contains("models    small 30 (4%) · big 800 (96%)"), "{screen}");
 
-    // A click on a model tab selects it.
-    let (hit, _) = app.usage_model_hits[0].clone();
-    let click = Event::Mouse(crossterm::event::MouseEvent {
-        kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
-        column: hit.x + 1,
-        row: hit.y,
-        modifiers: crossterm::event::KeyModifiers::NONE,
-    });
-    handle_event(&mut app, click, &name_tx);
-    assert_eq!(app.usage.model.as_deref(), Some("big"));
+    // A click on a model row does what Space does.
+    let click = |app: &mut App, row: usize| {
+        let hit = app.usage_model_hits[row];
+        let event = Event::Mouse(crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: hit.x + 1,
+            row: hit.y,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        });
+        handle_event(app, event, &name_tx);
+    };
+    click(&mut app, 0);
+    assert_eq!(app.usage.selected(), ["big", "small"]);
+    assert_eq!(app.usage.model_cursor, 0);
+    click(&mut app, 3);
+    assert!(app.usage.selected().is_empty());
+    terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    let screen = terminal.backend().to_string();
+    assert!(screen.contains("No model is selected."), "{screen}");
+    assert!(screen.contains("· no model · 0 rows"), "{screen}");
+    click(&mut app, 2);
+    assert!(app.usage.off.is_empty());
+    terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    let screen = terminal.backend().to_string();
+    assert!(screen.contains("· all models · 3 rows"), "{screen}");
+    assert!(screen.contains(" forever   "), "{screen}");
 
-    // `g` again hides the column and counts all models again.
-    handle_event(&mut app, key(KeyCode::Char('g')), &name_tx);
+    // `g` hides the column and counts all models again.
+    click(&mut app, 0);
+    press(&mut app, KeyCode::Char('g'));
     assert!(!app.usage.by_model);
-    assert_eq!(app.usage.model, None);
+    assert!(app.usage.off.is_empty());
     assert_eq!(app.usage.focus, Column::Period);
     terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
     assert!(!terminal.backend().to_string().contains("┌ model "));
     assert!(app.usage_model_hits.is_empty());
 
-    // Without the column, the right arrow has no column to go to.
+    // Without the column, there is no column to go to.
     press(&mut app, KeyCode::Right);
+    assert_eq!(app.usage.focus, Column::Period);
+    press(&mut app, KeyCode::Tab);
     assert_eq!(app.usage.focus, Column::Period);
 }
 

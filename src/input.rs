@@ -79,18 +79,17 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
     }
 }
 
-/// The mouse over the stats view: a click selects a vertical tab, the wheel
-/// scrolls the table.
+/// The mouse over the stats view: a click selects a period, or uses a row of
+/// the model column as Space does. The wheel scrolls the table.
 fn handle_usage_mouse(app: &mut App, kind: MouseEventKind, at: Position) {
     match kind {
         MouseEventKind::Down(MouseButton::Left) => {
             if let Some((_, grain)) = app.usage_tab_hits.iter().find(|(hit, _)| hit.contains(at)) {
                 app.usage.select(*grain);
                 app.usage.focus(Column::Period);
-            } else if let Some((_, model)) =
-                app.usage_model_hits.iter().find(|(hit, _)| hit.contains(at))
+            } else if let Some(row) = app.usage_model_hits.iter().position(|hit| hit.contains(at))
             {
-                app.usage.select_model(model.clone());
+                app.usage.pick_model_row(row);
                 app.usage.focus(Column::Model);
             }
         }
@@ -109,9 +108,10 @@ fn scroll_usage(app: &mut App, down: bool, rows: u16) {
     };
 }
 
-/// Keys while the stats view is open: `g` shows the model column, the left
-/// and right arrows pick a column, the up and down arrows pick a tab in it,
-/// the page keys scroll the table, Esc goes back to the chats.
+/// Keys while the stats view is open: `g` shows the model column, Tab and the
+/// left and right arrows pick a column, the up and down arrows pick a row in
+/// it, Space or Enter selects the model under the cursor or removes it from the
+/// selection, the page keys scroll the table, Esc goes back to the chats.
 fn handle_usage_key(app: &mut App, code: KeyCode) {
     let page = app.usage_rows.saturating_sub(1).max(1);
     match code {
@@ -119,6 +119,8 @@ fn handle_usage_key(app: &mut App, code: KeyCode) {
         KeyCode::Down => app.usage.step(true),
         KeyCode::Left => app.usage.focus(Column::Period),
         KeyCode::Right => app.usage.focus(Column::Model),
+        KeyCode::Tab | KeyCode::BackTab => app.usage.switch_column(),
+        KeyCode::Char(' ') | KeyCode::Enter => app.usage.pick(),
         KeyCode::Char('g') => app.usage.toggle_models(),
         KeyCode::PageUp => scroll_usage(app, false, page),
         KeyCode::PageDown => scroll_usage(app, true, page),

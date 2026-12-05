@@ -2,8 +2,10 @@
 //!
 //! It opens from the header (a click, or `S`) and takes the place of the chat
 //! panes. On the left, one vertical tab per period length: hour, day, week,
-//! month, all time. A second column has one vertical tab per model, then a tab
-//! for all models. `g` hides or shows this column. In each column the tab that filters least is last.
+//! month, forever. A second column has one row per model, then a row that
+//! selects all the models and a row that selects no model. Space or Enter selects the
+//! model under the cursor, or removes it from the selection. `g` hides or
+//! shows this column. Tab gives the arrows to the other column.
 //! On the right, the global figures and one table row per period.
 
 use crate::addons::usage::{Column, Grain, MODEL_NAME_MAX, summary_lines, table_lines};
@@ -20,11 +22,13 @@ const PERIOD_WIDTH: u16 = 15;
 /// Columns a tab pane adds to its longest label: the marker, the borders, and
 /// three empty columns on the right.
 const TAB_EXTRA: usize = 7;
-/// The last tab of the model column: no model filter.
-const ALL_MODELS: &str = "all models";
+/// The two last rows of the model column.
+const SELECT_ALL: &str = "select all";
+const SELECT_NONE: &str = "select none";
 
 pub(crate) fn render(frame: &mut ratatui::Frame, app: &mut App, area: Rect) {
-    let models = app.usage.by_model.then(|| model_tabs(app));
+    let names = app.usage.models();
+    let models = app.usage.by_model.then(|| model_tabs(app, &names));
     let model_width = models.as_ref().map_or(0, |tabs| {
         let longest = tabs.iter().map(|(label, _)| label.chars().count()).max();
         (longest.unwrap_or(0) + TAB_EXTRA) as u16
@@ -40,33 +44,33 @@ pub(crate) fn render(frame: &mut ratatui::Frame, app: &mut App, area: Rect) {
 
     // A column shows that it has the arrows only when there are two columns.
     let focus = app.usage.by_model.then_some(app.usage.focus);
-    let periods: Vec<(String, Grain)> = Grain::ALL
-        .iter()
-        .map(|grain| (grain.label().to_owned(), *grain))
-        .collect();
     let grain = app.usage.grain;
-    app.usage_tab_hits = render_tabs(
-        frame,
-        panes[0],
-        " period ",
-        focus == Some(Column::Period),
-        &periods,
-        &grain,
-    );
+    let periods: Vec<(String, bool)> = Grain::ALL
+        .iter()
+        .map(|tab| (tab.label().to_owned(), *tab == grain))
+        .collect();
+    // In the period column the cursor is the selection.
+    let cursor = Grain::ALL.iter().position(|tab| *tab == grain);
+    let focused = focus == Some(Column::Period);
+    let hits = render_tabs(frame, panes[0], " period ", focused, &periods, cursor);
+    app.usage_tab_hits = hits.into_iter().zip(Grain::ALL).collect();
     app.usage_model_hits = match models {
         Some(tabs) => {
-            let model = app.usage.model.clone();
+            let cursor = Some(app.usage.model_cursor);
             let focused = focus == Some(Column::Model);
-            render_tabs(frame, panes[1], " model ", focused, &tabs, &model)
+            render_tabs(frame, panes[1], " model ", focused, &tabs, cursor)
         }
         None => Vec::new(),
     };
 
     let summary = summary_lines(&mut app.usage);
-    let table = table_lines(&app.usage.rows(), app.usage.model.is_none());
-    let model = match app.usage.model.as_deref() {
-        Some(model) => middle_elide(model, MODEL_NAME_MAX),
-        None => ALL_MODELS.to_owned(),
+    let selected = app.usage.selected();
+    let table = table_lines(&app.usage.rows(), selected.len() != 1);
+    let model = match selected.as_slice() {
+        _ if app.usage.off.is_empty() => "all models".to_owned(),
+        [] => "no model".to_owned(),
+        [model] => middle_elide(model, MODEL_NAME_MAX),
+        many => format!("{} models", many.len()),
     };
     let block = Block::bordered().title(format!(
         " llama.cpp usage · {} · {model} · {} rows ",
@@ -91,40 +95,46 @@ pub(crate) fn render(frame: &mut ratatui::Frame, app: &mut App, area: Rect) {
     frame.render_widget(Paragraph::new(table).scroll((app.usage.scroll, 0)), parts[1]);
 }
 
-/// The tabs of the model column: each model in alphabetical order, then all
-/// models.
-fn model_tabs(app: &mut App) -> Vec<(String, Option<String>)> {
-    let mut tabs: Vec<(String, Option<String>)> = app
-        .usage
-        .models()
-        .into_iter()
-        .map(|model| (middle_elide(&model, MODEL_NAME_MAX), Some(model)))
+/// The rows of the model column: each model in alphabetical order with its
+/// check box, then the row that selects all and the row that selects none.
+/// The flag of a row is true when its model is selected.
+fn model_tabs(app: &App, names: &[String]) -> Vec<(String, bool)> {
+    let mut tabs: Vec<(String, bool)> = names
+        .iter()
+        .map(|model| {
+            let on = !app.usage.off.contains(model);
+            let mark = if on { 'x' } else { ' ' };
+            (format!("[{mark}] {}", middle_elide(model, MODEL_NAME_MAX)), on)
+        })
         .collect();
-    tabs.push((ALL_MODELS.to_owned(), None));
+    tabs.push((SELECT_ALL.to_owned(), false));
+    tabs.push((SELECT_NONE.to_owned(), false));
     tabs
 }
 
-/// One column of vertical tabs. Returns the hitbox of each tab for the mouse.
-/// The border of the focused column has the color of the selected tab.
-fn render_tabs<T: Clone + PartialEq>(
+/// One column of vertical tabs: a label and a selected flag for each row.
+/// `cursor` is the row with the marker. Returns the hitbox of each row for
+/// the mouse. The border of the focused column has the color of a selected
+/// row.
+fn render_tabs(
     frame: &mut ratatui::Frame,
     area: Rect,
     title: &str,
     focused: bool,
-    tabs: &[(String, T)],
-    selected: &T,
-) -> Vec<(Rect, T)> {
+    tabs: &[(String, bool)],
+    cursor: Option<usize>,
+) -> Vec<Rect> {
     let lines: Vec<Line> = tabs
         .iter()
-        .map(|(label, value)| {
-            if value == selected {
-                Line::from(Span::styled(
-                    format!("▸ {label}"),
-                    CYAN.add_modifier(Modifier::BOLD),
-                ))
+        .enumerate()
+        .map(|(row, (label, selected))| {
+            let marker = if cursor == Some(row) { '▸' } else { ' ' };
+            let style = if *selected {
+                CYAN.add_modifier(Modifier::BOLD)
             } else {
-                Line::from(Span::styled(format!("  {label}"), DIM))
-            }
+                DIM
+            };
+            Line::from(Span::styled(format!("{marker} {label}"), style))
         })
         .collect();
     let border = if focused { CYAN } else { Style::new() };
@@ -132,16 +142,15 @@ fn render_tabs<T: Clone + PartialEq>(
         Paragraph::new(lines).block(Block::bordered().title(title).border_style(border)),
         area,
     );
-    tabs.iter()
-        .enumerate()
-        .map(|(row, (_, value))| {
+    (0..tabs.len())
+        .map(|row| {
             let hit = Rect {
                 x: area.x,
                 y: area.y.saturating_add(1 + row as u16),
                 width: area.width,
                 height: 1,
             };
-            (hit.intersection(area), value.clone())
+            hit.intersection(area)
         })
         .collect()
 }

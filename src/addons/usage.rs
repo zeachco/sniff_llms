@@ -311,7 +311,7 @@ impl Grain {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Grain::All => "all time",
+            Grain::All => "forever",
             Grain::Month => "month",
             Grain::Week => "week",
             Grain::Day => "day",
@@ -328,7 +328,7 @@ impl Grain {
         };
         Grain::ALL[next]
     }
-    /// The words of the view title: `per day`, or `all time`.
+    /// The words of the view title: `per day`, or `forever`.
     pub(crate) fn heading(self) -> String {
         match self {
             Grain::All => self.label().to_owned(),
@@ -410,18 +410,18 @@ fn grouped(hours: &Hours, key: impl Fn(&str) -> String) -> Vec<Row> {
         .collect()
 }
 
-/// The totals of one model, or all the totals when no model is given.
-fn of_model<'a>(hours: &'a Hours, model: Option<&str>) -> Cow<'a, Hours> {
-    match model {
-        None => Cow::Borrowed(hours),
-        Some(model) => Cow::Owned(
-            hours
-                .iter()
-                .filter(|((_, name), _)| name == model)
-                .map(|(key, counts)| (key.clone(), *counts))
-                .collect(),
-        ),
+/// The totals without the models in `off`.
+fn without<'a>(hours: &'a Hours, off: &BTreeSet<String>) -> Cow<'a, Hours> {
+    if off.is_empty() {
+        return Cow::Borrowed(hours);
     }
+    Cow::Owned(
+        hours
+            .iter()
+            .filter(|((_, name), _)| !off.contains(name))
+            .map(|(key, counts)| (key.clone(), *counts))
+            .collect(),
+    )
 }
 
 /// A column of vertical tabs in the stats view.
@@ -439,8 +439,12 @@ pub(crate) struct Usage {
     pub(crate) grain: Grain,
     /// The model column is shown. `g` changes this.
     pub(crate) by_model: bool,
-    /// The selected tab of the model column. `None` is all models.
-    pub(crate) model: Option<String>,
+    /// The models that are not selected in the model column. A new model is
+    /// selected.
+    pub(crate) off: BTreeSet<String>,
+    /// The row of the model column the cursor is on: one row per model, then
+    /// the `select all` row, then the `select none` row.
+    pub(crate) model_cursor: usize,
     /// The column the up and down arrows move in.
     pub(crate) focus: Column,
     /// First table row shown.
@@ -466,7 +470,8 @@ impl Default for Usage {
             open: false,
             grain: Grain::Day,
             by_model: true,
-            model: None,
+            off: BTreeSet::new(),
+            model_cursor: 0,
             focus: Column::Period,
             scroll: 0,
             stored: Hours::new(),
@@ -537,11 +542,36 @@ impl Usage {
             self.scroll = 0;
         }
     }
-    pub(crate) fn select_model(&mut self, model: Option<String>) {
-        if model != self.model {
-            self.model = model;
-            self.scroll = 0;
+    /// Use a row of the model column, and put the cursor on it. A model row
+    /// selects the model, or removes it from the selection. The two last rows
+    /// select all the models and no model.
+    pub(crate) fn pick_model_row(&mut self, row: usize) {
+        let models = self.models();
+        match models.get(row) {
+            Some(model) => {
+                if !self.off.remove(model) {
+                    self.off.insert(model.clone());
+                }
+            }
+            None if row == models.len() => self.off.clear(),
+            None if row == models.len() + 1 => self.off = models.into_iter().collect(),
+            None => return,
         }
+        self.model_cursor = row;
+        self.scroll = 0;
+    }
+    /// Use the row under the cursor. Only the model column has rows to use:
+    /// in the period column the cursor is the selection.
+    pub(crate) fn pick(&mut self) {
+        if self.focus == Column::Model {
+            self.pick_model_row(self.model_cursor);
+        }
+    }
+    /// The models that are selected, in the order of the model column.
+    pub(crate) fn selected(&mut self) -> Vec<String> {
+        let mut models = self.models();
+        models.retain(|model| !self.off.contains(model));
+        models
     }
     /// Show or hide the model column. The shown column gets the arrows. The
     /// hidden column filters nothing: all models are counted again.
@@ -551,8 +581,16 @@ impl Usage {
             self.focus = Column::Model;
         } else {
             self.focus = Column::Period;
-            self.select_model(None);
+            self.off.clear();
+            self.scroll = 0;
         }
+    }
+    /// Give the arrows to the other column. The model column must be shown.
+    pub(crate) fn switch_column(&mut self) {
+        self.focus(match self.focus {
+            Column::Period => Column::Model,
+            Column::Model => Column::Period,
+        });
     }
     /// Give the arrows to a column. The model column must be shown.
     pub(crate) fn focus(&mut self, column: Column) {
@@ -560,25 +598,19 @@ impl Usage {
             self.focus = column;
         }
     }
-    /// The tab above (`down` false) or below in the focused column. The ends
-    /// do not wrap.
+    /// The row above (`down` false) or below in the focused column. The ends
+    /// do not wrap. In the model column this moves the cursor only.
     pub(crate) fn step(&mut self, down: bool) {
         match self.focus {
             Column::Period => self.select(self.grain.step(down)),
             Column::Model => {
-                // One tab per model, then the tab of all models.
-                let models = self.models();
-                let at = self
-                    .model
-                    .as_ref()
-                    .and_then(|model| models.iter().position(|name| name == model))
-                    .unwrap_or(models.len());
-                let next = if down {
-                    (at + 1).min(models.len())
+                // One row per model, then `select all` and `select none`.
+                let last = self.models().len() + 1;
+                self.model_cursor = if down {
+                    (self.model_cursor + 1).min(last)
                 } else {
-                    at.saturating_sub(1)
+                    self.model_cursor.saturating_sub(1)
                 };
-                self.select_model(models.get(next).cloned());
             }
         }
     }
@@ -593,8 +625,8 @@ impl Usage {
     /// The table rows of the selected tabs, the newest period first.
     pub(crate) fn rows(&mut self) -> Vec<Row> {
         let grain = self.grain;
-        let model = self.model.clone();
-        let hours = of_model(self.hours(), model.as_deref());
+        let off = self.off.clone();
+        let hours = without(self.hours(), &off);
         let mut rows = grouped(&hours, |hour| grain.period(hour));
         rows.reverse();
         rows
@@ -632,19 +664,20 @@ fn percent(part: u64, whole: u64) -> u64 {
 
 /// The global lines above the table: the whole history, its mean rate per
 /// period of the selected tab, the busiest period, and the share of each model.
-/// A selected model limits the first two lines to that model, and the last
-/// line shows it first.
+/// The first two lines count the selected models only. If some models are not
+/// selected, the last line shows the selected models first.
 pub(crate) fn summary_lines(usage: &mut Usage) -> Vec<Line<'static>> {
     let grain = usage.grain;
     let error = usage.error.clone();
-    let model = usage.model.clone();
+    let off = usage.off.clone();
     let every_model = usage.hours();
-    let hours = of_model(every_model, model.as_deref());
+    let hours = without(every_model, &off);
     let hours = hours.as_ref();
     let rows = grouped(hours, |hour| grain.period(hour));
     let Some(span) = span_hours(hours) else {
         let unit = env::var("SNIFF_USAGE_UNIT").unwrap_or_else(|_| DEFAULT_UNIT.into());
         let message = match error {
+            _ if !every_model.is_empty() => " No model is selected.".to_owned(),
             Some(reason) => format!(" No usage data: {reason}"),
             None => format!(" No finished request in the journal of {unit} yet."),
         };
@@ -660,7 +693,7 @@ pub(crate) fn summary_lines(usage: &mut Usage) -> Vec<Line<'static>> {
         .unwrap_or_default();
     let bold = Style::new().add_modifier(Modifier::BOLD);
     let mut lines = vec![Line::from(vec![
-        Span::styled(" all time  ", DIM),
+        Span::styled(" forever   ", DIM),
         Span::styled(format!("{} generated", human_count(total.generated)), YELLOW.patch(bold)),
         Span::raw(format!(
             " · {} prompt · {} requests",
@@ -693,20 +726,23 @@ pub(crate) fn summary_lines(usage: &mut Usage) -> Vec<Line<'static>> {
         }
         lines.push(Line::from(mean));
     }
-    // The shares compare the models, so they are of all models always. A
-    // selected model comes first in the color of its tab. The others are dim.
+    // The shares compare the models, so they are of all models always. If
+    // some models are not selected, the selected models come first in the
+    // color of their rows, and the others are dim.
     let all = grouped(every_model, |_| String::new());
     let (models, generated) = all
         .first()
         .map_or((&[][..], 0), |row| (row.models.as_slice(), row.total.generated));
     let mut models: Vec<&(String, Counts)> = models.iter().collect();
-    models.sort_by_key(|(name, _)| Some(name) != model.as_ref());
+    models.sort_by_key(|(name, _)| off.contains(name));
     let mut shares = vec![Span::styled(" models    ", DIM)];
     for (at, (name, counts)) in models.into_iter().enumerate() {
-        let style = match &model {
-            None => Style::new(),
-            Some(selected) if selected == name => CYAN.patch(bold),
-            Some(_) => DIM,
+        let style = if off.is_empty() {
+            Style::new()
+        } else if off.contains(name) {
+            DIM
+        } else {
+            CYAN.patch(bold)
         };
         if at > 0 {
             shares.push(Span::styled(" · ", DIM));

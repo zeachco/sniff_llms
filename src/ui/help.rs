@@ -36,13 +36,14 @@ const CHAT_KEYS: [Entry; 21] = [
 ];
 
 /// The right column: the keys of the stats view, then the keys of every view.
-const STATS_KEYS: [Entry; 12] = [
+const STATS_KEYS: [Entry; 13] = [
     ("", "stats view"),
     ("S", "open or close"),
     ("click", "header: the same"),
-    ("↑/↓", "pick a tab"),
+    ("↑/↓", "pick a row"),
+    ("Tab/←/→", "switch column"),
+    ("Space/Enter", "select a model"),
     ("g", "model column"),
-    ("←/→", "switch column"),
     ("PgUp/PgDn", "scroll table"),
     ("Esc", "back to chats"),
     ("", ""),

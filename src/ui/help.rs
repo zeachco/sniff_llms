@@ -28,7 +28,7 @@ const CHAT_KEYS: [Entry; 21] = [
     ("s", "slot rows on/off"),
     ("d", "dump"),
     ("o", "open transcript"),
-    ("a", "auto-clean"),
+    ("c", "auto-clean on/off"),
     ("r", "rename"),
     ("R", "ai-name"),
     ("wheel", "scroll a pane"),

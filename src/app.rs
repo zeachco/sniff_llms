@@ -23,39 +23,9 @@ use std::time::{Duration, Instant};
 /// does not make it flicker.
 const RATE_WINDOW: Duration = Duration::from_secs(10);
 
-#[derive(Clone, Copy)]
-pub(crate) enum AutoClean {
-    Never,
-    ToolCalls,
-    Stop,
-    Length,
-    ContentFilter,
-}
-
-impl AutoClean {
-    pub(crate) fn next(self) -> AutoClean {
-        match self {
-            AutoClean::Never => AutoClean::ToolCalls,
-            AutoClean::ToolCalls => AutoClean::Stop,
-            AutoClean::Stop => AutoClean::Length,
-            AutoClean::Length => AutoClean::ContentFilter,
-            AutoClean::ContentFilter => AutoClean::Never,
-        }
-    }
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            AutoClean::Never => "off",
-            AutoClean::ToolCalls => "tool_calls",
-            AutoClean::Stop => "stop",
-            AutoClean::Length => "length",
-            AutoClean::ContentFilter => "content_filter",
-        }
-    }
-    fn action_for(self, finish: &str) -> Option<String> {
-        let armed = !matches!(self, AutoClean::Never);
-        (armed && finish == self.label()).then(|| finish.to_string())
-    }
-}
+/// Finish reasons auto-clean closes a session for. A session that is still
+/// streaming has no finish reason, so it is never auto-cleaned.
+const AUTO_CLEAN_REASONS: [&str; 3] = ["tool_calls", "stop", "end_turn"];
 
 pub(crate) struct App {
     pub(crate) flows: HashMap<String, Flow>,
@@ -63,7 +33,9 @@ pub(crate) struct App {
     pub(crate) selected: usize,
     pub(crate) ignored: HashSet<String>,
     pub(crate) status: String,
-    pub(crate) auto_clean: AutoClean,
+    /// When on, a session is closed as soon as it finishes with one of
+    /// `AUTO_CLEAN_REASONS`. `c` toggles it.
+    pub(crate) auto_clean: bool,
     pub(crate) rename: Option<String>,
     /// The tab filter: the tab bar shows only the chats that match this text.
     /// Empty means no filter.
@@ -126,7 +98,7 @@ impl App {
             selected: 0,
             ignored: HashSet::new(),
             status: "waiting for traffic".into(),
-            auto_clean: AutoClean::Never,
+            auto_clean: true,
             rename: None,
             filter: String::new(),
             filter_edit: false,
@@ -155,6 +127,12 @@ impl App {
     /// Index of the chat whose first turn has this id.
     fn index_of(&self, id: &str) -> Option<usize> {
         self.chats.iter().position(|c| c.id() == id)
+    }
+    /// The finish reason that auto-clean closes a chat for, if any: one of
+    /// `AUTO_CLEAN_REASONS`, and only while `auto_clean` is on. A chat still
+    /// streaming has no finish reason, so it never reaches this.
+    fn auto_clean_reason(&self, finish: &str) -> Option<String> {
+        (self.auto_clean && AUTO_CLEAN_REASONS.contains(&finish)).then(|| finish.to_string())
     }
     /// Estimated output tokens of every open chat that is not external: the
     /// header counts what this machine generates, not what a remote API does.

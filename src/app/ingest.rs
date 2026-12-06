@@ -144,9 +144,10 @@ impl App {
         if !turn.apply_chunk(&value) {
             return;
         }
-        let auto = self.chats[index]
+        let auto = self
+            .chats[index]
             .finish()
-            .and_then(|f| self.auto_clean.action_for(f));
+            .and_then(|f| self.auto_clean_reason(f));
         if let Some(reason) = auto {
             let id = self.chats[index].id().to_owned();
             self.close_at(index);

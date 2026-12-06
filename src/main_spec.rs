@@ -1,4 +1,4 @@
-use crate::app::{App, AutoClean};
+use crate::app::App;
 use crate::capture::{requested_interfaces, resolve_binary};
 use crate::chat::Chat;
 use crate::chat::turn::SegKind;
@@ -193,23 +193,38 @@ fn tab_bar_click_ranges_cover_each_visible_tab_in_order() {
 #[test]
 fn auto_clean_closes_chats_matching_finish_reason() {
     let mut app = App::new();
-    app.auto_clean = AutoClean::ToolCalls;
-    app.response(
-        "f",
-        delta_response("c1", json!({"content": "hi"}), Some("tool_calls")),
+    for (index, reason) in ["tool_calls", "stop", "end_turn"].iter().enumerate() {
+        app.response(
+            "f",
+            delta_response(
+                &format!("c{index}"),
+                json!({"content": "hi"}),
+                Some(reason),
+            ),
+        );
+    }
+    assert!(app.chats.is_empty(), "finished chats should be auto-cleaned");
+    for index in 0..3 {
+        assert!(app.ignored.contains(&format!("c{index}")));
+    }
+}
+
+#[test]
+fn auto_clean_keeps_streaming_chats() {
+    let mut app = App::new();
+    app.response("f", delta_response("c1", json!({"content": "hi"}), None));
+    assert_eq!(
+        app.chats.len(),
+        1,
+        "a chat still streaming has no finish reason and is never cleaned"
     );
-    assert!(app.chats.is_empty(), "chat should be auto-cleaned");
-    assert!(app.ignored.contains("c1"));
 }
 
 #[test]
 fn auto_clean_off_keeps_finished_chats() {
     let mut app = App::new();
-    app.auto_clean = AutoClean::Never;
-    app.response(
-        "f",
-        delta_response("c1", json!({}), Some("tool_calls")),
-    );
+    app.auto_clean = false;
+    app.response("f", delta_response("c1", json!({}), Some("tool_calls")));
     assert_eq!(app.chats.len(), 1);
 }
 
@@ -227,6 +242,7 @@ fn make_idle(app: &mut App, id: &str) {
 #[test]
 fn clean_done_keeps_only_streaming_chats() {
     let mut app = App::new();
+    app.auto_clean = false;
     app.response(
         "f1",
         delta_response("streaming", json!({"content": "hi"}), None),
@@ -262,6 +278,7 @@ fn clean_done_keeps_only_streaming_chats() {
 #[test]
 fn clean_done_keeps_a_tool_call_that_ended_moments_ago() {
     let mut app = App::new();
+    app.auto_clean = false;
     app.response(
         "f",
         delta_response("c1", json!({}), Some("tool_calls")),
@@ -279,6 +296,7 @@ fn clean_done_keeps_a_tool_call_that_ended_moments_ago() {
 #[test]
 fn clean_done_keeps_a_session_that_stopped_moments_ago() {
     let mut app = App::new();
+    app.auto_clean = false;
     app.response(
         "f",
         delta_response("c1", json!({"content": "bye"}), Some("stop")),
@@ -297,6 +315,7 @@ fn clean_done_keeps_a_session_that_stopped_moments_ago() {
 #[test]
 fn clean_done_reparents_the_children_of_a_cleaned_parent() {
     let mut app = App::new();
+    app.auto_clean = false;
     app.response(
         "f",
         subagent_parent_response("p1", "review the Caverace constructor wiring"),
@@ -323,6 +342,7 @@ fn clean_done_reparents_the_children_of_a_cleaned_parent() {
 #[test]
 fn clean_done_clamps_the_selection() {
     let mut app = App::new();
+    app.auto_clean = false;
     for i in 0..3 {
         app.response(
             "f",
@@ -341,6 +361,7 @@ fn clean_done_clamps_the_selection() {
 #[test]
 fn next_running_jumps_to_the_next_live_chat_and_wraps() {
     let mut app = App::new();
+    app.auto_clean = false;
     app.response(
         "f1",
         delta_response("done", json!({"content": "a"}), Some("stop")),
@@ -491,6 +512,7 @@ fn draw_shows_only_the_tabs_that_match_the_filter() {
 #[test]
 fn next_running_reports_when_no_chat_is_live() {
     let mut app = App::new();
+    app.auto_clean = false;
     app.response(
         "f1",
         delta_response("done", json!({"content": "a"}), Some("stop")),
@@ -699,6 +721,7 @@ fn continuation_request() -> Value {
 #[test]
 fn continuation_after_tool_call_extends_the_same_chat() {
     let mut app = App::new();
+    app.auto_clean = false;
     app.packet(request_body(5000, first_request()));
     app.packet(response_packet(
         5000,
@@ -733,6 +756,7 @@ fn continuation_after_tool_call_extends_the_same_chat() {
 #[test]
 fn continuation_matches_by_tool_call_id_without_a_previous_request() {
     let mut app = App::new();
+    app.auto_clean = false;
     // The previous request was never captured (capture started mid-flight).
     app.response(
         "f",
@@ -822,6 +846,7 @@ fn flow_key(port: u16) -> String {
 #[test]
 fn subagent_generation_is_grouped_under_its_parent() {
     let mut app = App::new();
+    app.auto_clean = false;
     app.response(
         "f",
         subagent_parent_response("p1", "review the Caverace constructor wiring"),
@@ -843,6 +868,7 @@ fn subagent_generation_is_grouped_under_its_parent() {
 #[test]
 fn subagent_request_groups_to_the_parent_with_matching_brief() {
     let mut app = App::new();
+    app.auto_clean = false;
     let brief_a = "review the login handler and report the token refresh bug";
     let brief_b = "review the Caverace constructor and report the missing callbacks";
     app.response("a", subagent_parent_response("p1", brief_a));
@@ -879,6 +905,7 @@ fn subagent_request_groups_to_the_parent_with_matching_brief() {
 #[test]
 fn shared_thread_id_is_disambiguated_by_tool_call_id() {
     let mut app = App::new();
+    app.auto_clean = false;
     app.response(
         "f",
         tool_call_response("p1", "call_p", "search", "{}"),
@@ -928,6 +955,7 @@ fn shared_thread_id_is_disambiguated_by_tool_call_id() {
 #[test]
 fn normal_conversation_is_not_grouped_under_a_waiting_parent() {
     let mut app = App::new();
+    app.auto_clean = false;
     app.response(
         "f",
         subagent_parent_response("p1", "review the Caverace constructor wiring"),
@@ -952,6 +980,7 @@ fn normal_conversation_is_not_grouped_under_a_waiting_parent() {
 #[test]
 fn closed_parent_reparents_its_children() {
     let mut app = App::new();
+    app.auto_clean = false;
     app.response(
         "f",
         subagent_parent_response("p1", "review the Caverace constructor wiring"),
@@ -1004,6 +1033,7 @@ fn mirrored_leg_contributes_thread_id_and_request() {
 #[test]
 fn request_user_agent_labels_the_chat_and_the_stats_line() {
     let mut app = App::new();
+    app.auto_clean = false;
     app.packet(request_start(5000, &[("User-Agent", "pi/1.4.0")]));
     app.packet(request_body(
         5000,
@@ -1018,6 +1048,7 @@ fn request_user_agent_labels_the_chat_and_the_stats_line() {
     assert!(stats_text(&app.chats[0]).contains("Client: pi/1.4.0"));
 
     let mut no_agent = App::new();
+    no_agent.auto_clean = false;
     no_agent.response(
         "client <-> server",
         delta_response("c2", json!({"content": "x"}), Some("stop")),
@@ -1092,6 +1123,7 @@ fn a_wire_marker_wins_over_the_probe_verdict() {
 #[test]
 fn header_thread_id_groups_requests_across_connections() {
     let mut app = App::new();
+    app.auto_clean = false;
     app.packet(request_start(5000, &[("x-session-id", "thread-abcdefgh")]));
     app.packet(request_body(
         5000,
@@ -1131,6 +1163,7 @@ fn header_thread_id_groups_requests_across_connections() {
 #[test]
 fn different_header_thread_ids_never_merge_even_with_matching_tool_ids() {
     let mut app = App::new();
+    app.auto_clean = false;
     app.packet(request_start(5000, &[("x-session-id", "thread-aaaaaaaa")]));
     app.packet(request_body(
         5000,
@@ -1240,6 +1273,7 @@ fn user_agent_header_is_parsed_from_the_request_block() {
 #[test]
 fn continuation_on_the_same_connection_regroups_when_request_was_missed() {
     let mut app = App::new();
+    app.auto_clean = false;
     // Only the response side was captured.
     app.response(
         "client <-> server",
@@ -1262,6 +1296,7 @@ fn continuation_on_the_same_connection_regroups_when_request_was_missed() {
 #[test]
 fn unrelated_tool_call_ids_start_a_new_chat() {
     let mut app = App::new();
+    app.auto_clean = false;
     app.response(
         "f",
         tool_call_response("c1", "call_1", "search", "{}"),
@@ -1332,6 +1367,7 @@ fn manual_grouping_marks_a_parent_then_moves_the_selected_subtree() {
 #[test]
 fn merge_prev_regroups_two_open_chats() {
     let mut app = App::new();
+    app.auto_clean = false;
     app.response(
         "f",
         tool_call_response("c1", "call_1", "search", "{}"),
@@ -1355,6 +1391,7 @@ fn merge_prev_regroups_two_open_chats() {
 #[test]
 fn continuation_search_skips_chats_without_a_captured_request() {
     let mut app = App::new();
+    app.auto_clean = false;
     // A chat captured mid-stream has no request to compare against.
     app.response(
         "f",
@@ -1410,6 +1447,7 @@ fn a_request_without_tool_output_starts_a_new_chat() {
 #[test]
 fn timeline_tracks_thinking_answer_and_tool_segments() {
     let mut app = App::new();
+    app.auto_clean = false;
     app.response(
         "f",
         delta_response("c1", json!({"reasoning_content": "pondering"}), None),
@@ -1448,6 +1486,7 @@ fn timeline_tracks_thinking_answer_and_tool_segments() {
 
 fn chat_with_three_segments() -> Chat {
     let mut app = App::new();
+    app.auto_clean = false;
     app.response(
         "f",
         delta_response("c1", json!({"reasoning_content": "pondering"}), None),
@@ -1535,6 +1574,7 @@ fn formats_durations_compactly() {
 #[test]
 fn dump_and_body_share_one_layout() {
     let mut app = App::new();
+    app.auto_clean = false;
     app.packet(request_body(5000, first_request()));
     app.packet(response_packet(
         5000,
@@ -1575,6 +1615,7 @@ fn dump_and_body_share_one_layout() {
 #[test]
 fn body_hides_requests_when_toggled_but_the_dump_keeps_them() {
     let mut app = App::new();
+    app.auto_clean = false;
     app.packet(request_body(5000, first_request()));
     app.packet(response_packet(
         5000,

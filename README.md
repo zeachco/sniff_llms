@@ -98,9 +98,11 @@ once, `m` merges the selected chat into the previous one as a continuation,
 `g` marks the selected tab as a group parent (press it again on the child to
 attach it), `u` ungroups it, `t` hides or shows the request sections, `s` shows
 or hides the llama.cpp slot rows under the header, `S` opens the stats view, `d` writes
-`~/chat-id-{id}.log`, `a` cycles the auto-clean rule, `r` renames the
-current chat (`Enter` saves, `Esc` cancels, blank clears), `R` asks a local
-model for a short name, `?` toggles the full keymap, and `q` quits. The
+`~/chat-id-{id}.log`, `c` toggles auto-clean (on by default: closes sessions
+that finish with `tool_calls`, `stop` or `end_turn`, never a session still
+streaming), `r` renames the current chat (`Enter` saves, `Esc` cancels, blank
+clears), `R` asks a local model for a short name, `?` toggles the full keymap,
+and `q` quits. The
 bottom line shows the status message; the keymap is one `?` press away.
 Tabs are also selected by a click, the wheel scrolls the body or the timeline
 under the pointer, and a click on a timeline row jumps the body to that

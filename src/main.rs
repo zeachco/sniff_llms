@@ -116,6 +116,9 @@ struct Tui {
     owners: mpsc::Receiver<Owner>,
     codex_owners: mpsc::Receiver<Vec<addons::codex::Owner>>,
     usage: mpsc::Receiver<addons::usage::Message>,
+    /// The usage channel's sender end: the metrics deltas of a poll join the
+    /// usage stream through it.
+    usage_tx: mpsc::Sender<addons::usage::Message>,
 }
 
 /// Parse the arguments and check the interfaces. `None` means the user asked
@@ -173,10 +176,12 @@ fn setup_tui(plan: &Plan) -> Result<Tui, Box<dyn std::error::Error>> {
     let (codex_tx, codex_rx) = mpsc::channel::<Vec<addons::codex::Owner>>();
     addons::codex::spawn(codex_tx);
     // The usage plugin reads the llama.cpp log from the systemd journal, also
-    // on its own thread. The stored totals are shown before the journal answers.
+    // on its own thread; where there is no journal, it takes the `/metrics`
+    // deltas the poller reports instead. The stored totals are shown before
+    // the first answer.
     let (usage_tx, usage_rx) = mpsc::channel::<addons::usage::Message>();
     app.usage.load(addons::usage::default_store());
-    addons::usage::spawn(usage_tx);
+    addons::usage::spawn(usage_tx.clone());
     Ok(Tui {
         terminal,
         app,
@@ -190,6 +195,7 @@ fn setup_tui(plan: &Plan) -> Result<Tui, Box<dyn std::error::Error>> {
         owners: owner_rx,
         codex_owners: codex_rx,
         usage: usage_rx,
+        usage_tx,
     })
 }
 
@@ -228,6 +234,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             tui.app.follow_transcripts();
         }
         while let Ok(report) = tui.reports.try_recv() {
+            // The metrics deltas of a poll join the usage channel, so the
+            // stats view folds them when the journal is down. The metrics
+            // cannot count requests, so the request count stays 0.
+            for delta in &report.metrics {
+                let _ = tui.usage_tx.send(addons::usage::Message::Metrics(
+                    addons::usage::Sample {
+                        hour: addons::usage::now_hour(),
+                        model: delta.model.clone(),
+                        counts: addons::usage::Counts {
+                            requests: 0,
+                            prompt: delta.prompt,
+                            generated: delta.generated,
+                        },
+                    },
+                ));
+            }
             tui.app.llamacpp.merge(report);
         }
         while let Ok(message) = tui.usage.try_recv() {

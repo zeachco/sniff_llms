@@ -4,9 +4,9 @@ use crate::chat::Chat;
 use crate::chat::turn::SegKind;
 use crate::flow::CapturedRequest;
 use crate::addons::llamacpp::{
-    Info, LlamaCpp, NOT_LLAMACPP, Report, SlotModel, base_url, find, is_llamacpp, is_local,
-    json_value, model_row, parse_models, parse_slots, probe, response_body, slot_bar, sparkline,
-    split_host_port, url_encode,
+    Info, LlamaCpp, MetricsState, NOT_LLAMACPP, Report, SlotModel, base_url, find, is_llamacpp,
+    is_local, json_value, model_row, parse_models, parse_slots, probe, response_body, slot_bar,
+    sparkline, split_host_port, url_encode,
 };
 use crate::rate::{Meter, format_rate};
 use crate::style::TOOL_ORANGE;
@@ -1843,6 +1843,7 @@ fn report(endpoint: &str, outcome: Result<Info, String>) -> Report {
     Report {
         endpoint: endpoint.to_owned(),
         outcome,
+        metrics: Vec::new(),
     }
 }
 
@@ -2367,7 +2368,7 @@ fn probed_endpoint() -> String {
 #[ignore = "needs a llama.cpp server on the probed address"]
 fn asks_a_live_llama_cpp_server_for_its_slots() {
     let endpoint = probed_endpoint();
-    let report = probe(&endpoint);
+    let report = probe(&endpoint, &mut MetricsState::default());
     let info = match report.outcome {
         Ok(info) => info,
         Err(err) => panic!("{endpoint} did not answer as llama.cpp: {err}"),
@@ -2397,7 +2398,7 @@ fn asks_a_live_llama_cpp_server_for_its_slots() {
 fn leaves_a_server_that_is_not_llama_cpp_alone() {
     let endpoint = probed_endpoint();
     let mut plugin = LlamaCpp::default();
-    let outcome = probe(&endpoint).outcome;
+    let outcome = probe(&endpoint, &mut MetricsState::default()).outcome;
     let err = match outcome {
         Err(err) => err,
         Ok(info) => panic!("{endpoint} answered as llama.cpp: {info:?}"),
@@ -2407,6 +2408,7 @@ fn leaves_a_server_that_is_not_llama_cpp_alone() {
     plugin.merge(Report {
         endpoint: endpoint.clone(),
         outcome: Err(err),
+        metrics: Vec::new(),
     });
     assert!(
         plugin.candidates(&[chat_on(Some(&endpoint))]).is_empty(),
@@ -3299,4 +3301,168 @@ fn the_header_rate_does_not_count_external_backends() {
     let grown = |index: usize| app.chats[index].out_tokens() - before[index];
     assert!(grown(1) > 0, "the external chat did generate");
     assert_eq!(app.tokens_seen(), grown(0) + grown(2));
+}
+
+// ------------------------------------------------------ metrics token source
+
+use crate::addons::llamacpp::{MetricsCounters, parse_metrics};
+use crate::addons::usage::{Hours, Usage, merge_summed, now_hour};
+
+#[test]
+fn metrics_body_yields_the_two_counters() {
+    // The shape of a real `/metrics` answer: help and type comments, the two
+    // counters, a cached counter that must not stand in for the prompt one,
+    // a gauge, and a labelled sample of another metric.
+    let body = "\
+# HELP llamacpp:prompt_tokens_total Prompt tokens evaluated
+# TYPE llamacpp:prompt_tokens_total counter
+llamacpp:prompt_tokens_total 1234
+llamacpp:prompt_tokens_cached_total 999
+llamacpp:tokens_predicted_total 56
+# HELP llamacpp:requests_processing Requests processing
+# TYPE llamacpp:requests_processing gauge
+llamacpp:requests_processing 0
+llamacpp:labeled{slot=\"0\"} 7";
+    assert_eq!(
+        parse_metrics(body.as_bytes()),
+        Some(MetricsCounters {
+            prompt: 1234,
+            generated: 56
+        })
+    );
+    // A counter the plugin does not read cannot pollute the two it reads.
+    let cached_only = b"llamacpp:prompt_tokens_cached_total 42\nllamacpp:tokens_predicted_total 3";
+    assert_eq!(
+        parse_metrics(cached_only),
+        Some(MetricsCounters {
+            prompt: 0,
+            generated: 3
+        })
+    );
+    // A labelled sample of a watched counter still gives its value.
+    let labelled = b"llamacpp:prompt_tokens_total{slot=\"0\"} 25";
+    assert_eq!(
+        parse_metrics(labelled),
+        Some(MetricsCounters {
+            prompt: 25,
+            generated: 0
+        })
+    );
+    assert_eq!(parse_metrics(b""), None, "an empty body is no answer");
+    assert_eq!(parse_metrics(b"  \n "), None);
+}
+
+#[test]
+fn metrics_deltas_baseline_restart_and_regress() {
+    let mut state = MetricsState::default();
+    let key = ("127.0.0.1:7080", "small");
+    let counters = |prompt: u64, generated: u64| MetricsCounters { prompt, generated };
+    // First sight: a baseline, nothing to count.
+    assert_eq!(state.delta(key.0, key.1, Some(100), counters(10, 4)), None);
+    // Growth: the difference from the baseline.
+    assert_eq!(
+        state.delta(key.0, key.1, Some(100), counters(25, 9)),
+        Some((15, 5))
+    );
+    // A restart (a new start time) re-baselines without counting.
+    assert_eq!(state.delta(key.0, key.1, Some(200), counters(3, 1)), None);
+    assert_eq!(
+        state.delta(key.0, key.1, Some(200), counters(30, 10)),
+        Some((27, 9))
+    );
+    // A counter that went backwards re-baselines too.
+    assert_eq!(state.delta(key.0, key.1, Some(200), counters(5, 2)), None);
+    // After a re-baseline, growth counts from the new baseline.
+    assert_eq!(
+        state.delta(key.0, key.1, Some(200), counters(8, 3)),
+        Some((3, 1))
+    );
+    // Another endpoint keeps its own baseline.
+    assert_eq!(
+        state.delta("127.0.0.1:7081", "small", Some(100), counters(7, 7)),
+        None
+    );
+}
+
+#[test]
+fn metrics_samples_sum_with_the_store() {
+    let mut stored = Hours::new();
+    stored.insert(
+        ("2026-12-07T10".into(), "m".into()),
+        Counts {
+            requests: 1,
+            prompt: 5,
+            generated: 5,
+        },
+    );
+    let mut samples = Hours::new();
+    samples.insert(
+        ("2026-12-07T10".into(), "m".into()),
+        Counts {
+            requests: 0,
+            prompt: 0,
+            generated: 3,
+        },
+    );
+    samples.insert(
+        ("2026-12-07T11".into(), "m".into()),
+        Counts {
+            requests: 0,
+            prompt: 0,
+            generated: 2,
+        },
+    );
+    let merged = merge_summed(&stored, &samples);
+    assert_eq!(
+        merged[&("2026-12-07T10".to_owned(), "m".to_owned())].generated,
+        8
+    );
+    assert_eq!(
+        merged[&("2026-12-07T11".to_owned(), "m".to_owned())].generated,
+        2
+    );
+}
+
+#[test]
+fn metrics_samples_fold_in_only_when_the_journal_is_down() {
+    let mut usage = Usage::default();
+    let sample = |prompt: u64| Sample {
+        hour: "2026-12-07T10".into(),
+        model: "m".into(),
+        counts: Counts {
+            requests: 1,
+            prompt,
+            generated: 9,
+        },
+    };
+    // The journal works: the metrics sample is dropped, the journal counts.
+    usage.apply(Message::Sample(sample(7)));
+    usage.apply(Message::Metrics(sample(7)));
+    let hours = usage.hours().clone();
+    assert_eq!(hours[&("2026-12-07T10".to_owned(), "m".to_owned())].prompt, 7);
+
+    // The journal fails: the metrics samples count from now on, and the
+    // journal totals are set aside, so nothing is counted twice.
+    usage.apply(Message::Failed("journalctl did not start".into()));
+    usage.apply(Message::Metrics(sample(7)));
+    usage.apply(Message::Metrics(sample(7)));
+    let hours = usage.hours().clone();
+    assert_eq!(hours[&("2026-12-07T10".to_owned(), "m".to_owned())].prompt, 14);
+    assert!(usage.error.is_some(), "the reason stays for the panel");
+}
+
+#[test]
+fn now_hour_has_the_shape_of_an_hour_key() {
+    let hour = now_hour();
+    assert_eq!(hour.len(), 13);
+    let shaped = hour.char_indices().all(|(at, c)| match at {
+        4 | 7 => c == '-',
+        10 => c == 'T',
+        _ => c.is_ascii_digit(),
+    });
+    assert!(shaped, "{hour} is not an hour key");
+    assert!(
+        hour[11..].parse::<u8>().is_ok_and(|hour| hour < 24),
+        "{hour} has no hour of the day"
+    );
 }

@@ -1,11 +1,18 @@
-//! The llama.cpp usage plugin (Linux with systemd).
+//! The llama.cpp usage plugin.
 //!
 //! llama.cpp keeps no total of the tokens it has produced. Its log does: each
 //! finished request prints a `print_timing` block with the prompt tokens it
 //! evaluated and the tokens it generated, and a router prints which model it
-//! started on which port. This module reads that log from the systemd journal,
-//! adds the tokens up per model and per hour, and keeps the totals in a file,
-//! because the journal deletes its oldest entries.
+//! started on which port. This module reads that log from the systemd journal
+//! (Linux with systemd), adds the tokens up per model and per hour, and keeps
+//! the totals in a file, because the journal deletes its oldest entries.
+//!
+//! Where there is no journal (macOS), the journal reader fails at once and the
+//! totals come from the server's `/metrics` counters instead: the llama.cpp
+//! plugin polls them and reports the tokens each poll added. Two limits follow
+//! from that source: the metrics cannot count requests, so the request column
+//! stays empty, and the tokens produced while the program was not running are
+//! not counted.
 //!
 //! The journal is read with `journalctl`, on its own thread: the whole history
 //! once, then only the new entries. Nothing is asked of the server.
@@ -76,6 +83,9 @@ pub(crate) struct Sample {
 /// What the reader thread reports.
 pub(crate) enum Message {
     Sample(Sample),
+    /// Tokens a poll of the server's `/metrics` added. The llama.cpp plugin
+    /// sends these; they are folded only while the journal is down.
+    Metrics(Sample),
     /// The journal cannot be read. The sentence is for the panel.
     Failed(String),
 }
@@ -144,6 +154,34 @@ fn hour_key(stamp: &str) -> Option<String> {
         _ => c.is_ascii_digit(),
     });
     shape_ok.then(|| key.to_owned())
+}
+
+/// The local hour key of this moment, `2026-12-04T17`, the shape the journal
+/// lines carry. The metrics samples have no timestamp of their own, so they
+/// take the hour they were counted in.
+pub(crate) fn now_hour() -> String {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_secs() as i64)
+        .unwrap_or_default();
+    // `localtime_r` fills the buffer the caller owns. The struct is read once
+    // here, on the UI thread, so no other code touches the same buffer.
+    let mut broken = std::mem::MaybeUninit::<libc::tm>::uninit();
+    let filled = unsafe { libc::localtime_r(&seconds, broken.as_mut_ptr()) };
+    let (year, month, day, hour) = if filled.is_null() {
+        // A broken clock: fall back to the UTC date of the epoch seconds.
+        let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
+        (year, month, day, seconds.rem_euclid(86_400) / 3600)
+    } else {
+        let broken = unsafe { broken.assume_init() };
+        (
+            broken.tm_year as i64 + 1900,
+            broken.tm_mon as i64 + 1,
+            broken.tm_mday as i64,
+            broken.tm_hour as i64,
+        )
+    };
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}")
 }
 
 /// The router's `spawning server instance with name=<model> on port <port>`.
@@ -250,6 +288,19 @@ pub(crate) fn merge(stored: &Hours, journal: &Hours) -> Hours {
         if counts.generated >= kept.generated {
             *kept = *counts;
         }
+    }
+    merged
+}
+
+/// The totals of the store and of the metrics samples as one set, summed.
+///
+/// Unlike `merge`, this adds the two sources: the store holds what earlier
+/// runs counted, and the metrics samples are fresh increments of this run, so
+/// nothing overlaps and everything belongs in the total.
+pub(crate) fn merge_summed(stored: &Hours, samples: &Hours) -> Hours {
+    let mut merged = stored.clone();
+    for (key, counts) in samples {
+        merged.entry(key.clone()).or_default().add(*counts);
     }
     merged
 }
@@ -453,7 +504,14 @@ pub(crate) struct Usage {
     stored: Hours,
     /// What the journal reader has reported since.
     journal: Hours,
-    /// `merge(stored, journal)`, rebuilt when `stale`.
+    /// What the `/metrics` samples have reported since, folded only while the
+    /// journal is down.
+    metrics: Hours,
+    /// True once the journal reader failed: from then on the totals come from
+    /// the metrics samples, because the journal cannot be read again.
+    pub(crate) journal_down: bool,
+    /// `merge(stored, journal)`, or `merge_summed(stored, metrics)` when the
+    /// journal is down; rebuilt when `stale`.
     merged: Hours,
     stale: bool,
     /// The totals changed since the last write to the store.
@@ -476,6 +534,8 @@ impl Default for Usage {
             scroll: 0,
             stored: Hours::new(),
             journal: Hours::new(),
+            metrics: Hours::new(),
+            journal_down: false,
             merged: Hours::new(),
             stale: false,
             unsaved: false,
@@ -507,13 +567,33 @@ impl Usage {
                 self.stale = true;
                 self.unsaved = true;
             }
-            Message::Failed(reason) => self.error = Some(reason),
+            Message::Metrics(sample) => {
+                // The journal is the authoritative source while it works: the
+                // same tokens would be counted twice otherwise. The samples
+                // are dropped, not queued: they are deltas of the present.
+                if self.journal_down {
+                    self.metrics
+                        .entry((sample.hour, sample.model))
+                        .or_default()
+                        .add(sample.counts);
+                    self.stale = true;
+                    self.unsaved = true;
+                }
+            }
+            Message::Failed(reason) => {
+                self.journal_down = true;
+                self.error = Some(reason);
+            }
         }
     }
     /// The totals per (hour, model). The UI calls this once per frame at most.
     pub(crate) fn hours(&mut self) -> &Hours {
         if self.stale {
-            self.merged = merge(&self.stored, &self.journal);
+            self.merged = if self.journal_down {
+                merge_summed(&self.stored, &self.metrics)
+            } else {
+                merge(&self.stored, &self.journal)
+            };
             self.stale = false;
         }
         &self.merged
@@ -669,6 +749,7 @@ fn percent(part: u64, whole: u64) -> u64 {
 pub(crate) fn summary_lines(usage: &mut Usage) -> Vec<Line<'static>> {
     let grain = usage.grain;
     let error = usage.error.clone();
+    let journal_down = usage.journal_down;
     let off = usage.off.clone();
     let every_model = usage.hours();
     let hours = without(every_model, &off);
@@ -679,6 +760,7 @@ pub(crate) fn summary_lines(usage: &mut Usage) -> Vec<Line<'static>> {
         let message = match error {
             _ if !every_model.is_empty() => " No model is selected.".to_owned(),
             Some(reason) => format!(" No usage data: {reason}"),
+            None if journal_down => " No finished request counted yet.".to_owned(),
             None => format!(" No finished request in the journal of {unit} yet."),
         };
         return vec![Line::from(Span::styled(message, DIM))];
@@ -759,8 +841,13 @@ pub(crate) fn summary_lines(usage: &mut Usage) -> Vec<Line<'static>> {
     }
     lines.push(Line::from(shares));
     if let Some(reason) = error {
+        let fallback = if journal_down {
+            " counting /metrics instead"
+        } else {
+            " showing the stored totals"
+        };
         lines.push(Line::from(Span::styled(
-            format!(" journal: {reason} — showing the stored totals"),
+            format!(" journal: {reason} —{fallback}"),
             DIM,
         )));
     }

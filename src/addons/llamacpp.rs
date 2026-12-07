@@ -3,9 +3,10 @@
 //! The sniffer already learns, from the packets, which server each session
 //! talks to. This module turns those endpoints into llama.cpp facts: it asks
 //! the server for its models (`/v1/models`, or the older `/models`), for its
-//! build and slot count (`/props`), and for the state of every slot (`/slots`),
-//! then reports how many slots are busy on each loaded model and keeps the
-//! last samples so the header can graph them.
+//! build and slot count (`/props`), for the state of every slot (`/slots`),
+//! and for the token counters (`/metrics`), then reports how many slots are
+//! busy on each loaded model, keeps the last samples so the header can graph
+//! them, and hands the tokens each poll added to the usage plugin.
 //!
 //! Two rules keep a passive tool passive:
 //!
@@ -119,6 +120,13 @@ fn get_json(base: &str, path: &str) -> Option<Value> {
 }
 
 fn get(base: &str, path: &str) -> Result<Vec<u8>, String> {
+    let raw = get_raw(base, path)?;
+    response_body(&raw).ok_or_else(|| format!("{base}{path}: no answer"))
+}
+
+/// Ask one path and return the whole response, head and body. The metrics
+/// need the head, for its `Process-Start-Time-Unix` header.
+fn get_raw(base: &str, path: &str) -> Result<Vec<u8>, String> {
     let authority = base
         .strip_prefix("http://")
         .ok_or_else(|| format!("{base} is not plain http"))?;
@@ -140,8 +148,7 @@ fn get(base: &str, path: &str) -> Result<Vec<u8>, String> {
     stream
         .write_all(request.as_bytes())
         .map_err(|e| format!("{authority}{path}: send: {e}"))?;
-    let raw = read_to_end(&mut stream)?;
-    response_body(&raw).ok_or_else(|| format!("{authority}{path}: no answer"))
+    read_to_end(&mut stream)
 }
 
 fn read_to_end(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
@@ -172,6 +179,12 @@ pub(crate) fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 /// The body of an HTTP/1.1 response: status checked, headers dropped, chunked
 /// framing undone. `None` on a non-2xx answer or a malformed head.
 pub(crate) fn response_body(raw: &[u8]) -> Option<Vec<u8>> {
+    response_parts(raw).map(|(_, body)| body)
+}
+
+/// The head and the body of an HTTP/1.1 response, split and status-checked,
+/// chunked framing undone. `None` on a non-2xx answer or a malformed head.
+pub(crate) fn response_parts(raw: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     let head_end = find(raw, b"\r\n\r\n")?;
     let head = &raw[..head_end];
     let status_line = head.split(|&byte| byte == b'\n').next().unwrap_or_default();
@@ -190,11 +203,10 @@ pub(crate) fn response_body(raw: &[u8]) -> Option<Vec<u8>> {
         let (name, value) = text.split_once(':').unwrap_or_default();
         name.trim().eq_ignore_ascii_case("transfer-encoding") && value.contains("chunked")
     });
-    Some(if chunked {
-        dechunk(body)
-    } else {
-        body.to_vec()
-    })
+    Some((
+        head.to_vec(),
+        if chunked { dechunk(body) } else { body.to_vec() },
+    ))
 }
 
 /// Undo `Transfer-Encoding: chunked`, which llama.cpp uses for these replies.
@@ -392,15 +404,38 @@ pub(crate) struct Info {
 pub(crate) struct Report {
     pub(crate) endpoint: String,
     pub(crate) outcome: Result<Info, String>,
+    /// Tokens this poll added, per loaded model. Empty when the server keeps
+    /// no `/metrics`, or when the poll could not ask it.
+    pub(crate) metrics: Vec<MetricsDelta>,
 }
 
-pub(crate) fn probe(endpoint: &str) -> Report {
-    let outcome = base_url(endpoint)
+/// The tokens one poll added on one model, as the usage plugin counts them.
+/// The counters of `/metrics` are process-global and cumulative, so only the
+/// change between two polls is new usage; this is that change.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MetricsDelta {
+    pub(crate) model: String,
+    pub(crate) prompt: u64,
+    pub(crate) generated: u64,
+}
+
+pub(crate) fn probe(endpoint: &str, state: &mut MetricsState) -> Report {
+    let base = base_url(endpoint);
+    let outcome = base
+        .as_deref()
         .ok_or_else(|| "endpoint has no port to ask".to_owned())
-        .and_then(|base| probe_base(&base));
+        .and_then(probe_base);
+    // The metrics are asked only of a server that proved to be llama.cpp:
+    // they are a read-only GET like `/slots`, and the endpoint gating in
+    // `candidates` already decided this server may be asked at all.
+    let metrics = match (&outcome, base.as_deref()) {
+        (Ok(info), Some(base)) => metrics_deltas(base, &info.models, state),
+        _ => Vec::new(),
+    };
     Report {
         endpoint: endpoint.to_owned(),
         outcome,
+        metrics,
     }
 }
 
@@ -501,6 +536,174 @@ fn slots_of(base: &str, model: &str, with_model: bool) -> Option<SlotUse> {
         "/slots".to_owned()
     };
     get_json(base, &path).and_then(|value| parse_slots(&value))
+}
+
+// ------------------------------------------------------------------- metrics
+
+/// The two token counters of `/metrics` the usage plugin folds in. Both are
+/// process-global and cumulative: they count from the server start and reset
+/// when it restarts.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct MetricsCounters {
+    /// Prompt tokens evaluated; cached prompt tokens are not here.
+    pub(crate) prompt: u64,
+    /// Tokens generated.
+    pub(crate) generated: u64,
+}
+
+/// The token counters of a `/metrics` body, in Prometheus text. `None` when
+/// the body is empty. A counter the body lacks counts as 0.
+pub(crate) fn parse_metrics(body: &[u8]) -> Option<MetricsCounters> {
+    let text = String::from_utf8_lossy(body);
+    if text.trim().is_empty() {
+        return None;
+    }
+    let mut counters = MetricsCounters::default();
+    for line in text.lines() {
+        // `# HELP` and `# TYPE` lines are comments; a sample line is
+        // `name[{labels}] value [timestamp]`.
+        if line.starts_with('#') {
+            continue;
+        }
+        // The name ends at the first space or at the label block. Matching is
+        // exact, so `prompt_tokens_cached_total` cannot stand in for
+        // `prompt_tokens_total`.
+        let name = line.split([' ', '{']).next().unwrap_or_default();
+        let field = match name {
+            "llamacpp:prompt_tokens_total" => &mut counters.prompt,
+            "llamacpp:tokens_predicted_total" => &mut counters.generated,
+            _ => continue,
+        };
+        *field = metric_value(&line[name.len()..]);
+    }
+    Some(counters)
+}
+
+/// The value of a metric sample: the first number after the name, past an
+/// optional label block. Prometheus prints floats; they are truncated.
+fn metric_value(rest: &str) -> u64 {
+    let rest = rest.split_once('}').map_or(rest, |(_, after)| after);
+    let token = rest.split_whitespace().next().unwrap_or_default();
+    if let Ok(value) = token.parse::<u64>() {
+        return value;
+    }
+    token
+        .parse::<f64>()
+        .map(|value| value as u64)
+        .unwrap_or(0)
+}
+
+/// The `Process-Start-Time-Unix` header of a response: when the server
+/// process started, in seconds since the epoch. Counters read at two
+/// different start times belong to two different server lives.
+fn parse_start_time(head: &[u8]) -> Option<u64> {
+    for line in head.split(|&byte| byte == b'\n') {
+        let text = core::str::from_utf8(line).unwrap_or_default();
+        let Some((name, value)) = text.split_once(':') else {
+            continue;
+        };
+        if name.trim().eq_ignore_ascii_case("process-start-time-unix") {
+            return value.trim().parse().ok();
+        }
+    }
+    None
+}
+
+/// The last counters seen per (endpoint, model), with the server start time
+/// they were read at. The poller thread owns one for its whole life: the next
+/// poll diffs against it, and only the difference is new usage.
+#[derive(Default)]
+pub(crate) struct MetricsState {
+    last: HashMap<(String, String), (Option<u64>, MetricsCounters)>,
+}
+
+impl MetricsState {
+    /// The tokens one poll added since the previous poll of the same endpoint
+    /// and model, or `None` when this is the first sample, the server
+    /// restarted (a new start time), or a counter went backwards. Every call
+    /// re-baselines, so the next call diffs against this one.
+    pub(crate) fn delta(
+        &mut self,
+        endpoint: &str,
+        model: &str,
+        start_time: Option<u64>,
+        counters: MetricsCounters,
+    ) -> Option<(u64, u64)> {
+        let key = (endpoint.to_owned(), model.to_owned());
+        let Some(&(previous_start, previous)) = self.last.get(&key) else {
+            self.last.insert(key, (start_time, counters));
+            return None;
+        };
+        let restarted = previous_start != start_time
+            || counters.prompt < previous.prompt
+            || counters.generated < previous.generated;
+        self.last.insert(key, (start_time, counters));
+        if restarted {
+            return None;
+        }
+        Some((
+            counters.prompt - previous.prompt,
+            counters.generated - previous.generated,
+        ))
+    }
+}
+
+/// The tokens one poll of one server added, per loaded model. A server that
+/// keeps no `/metrics` answers 501 and is skipped quietly: the endpoint stays
+/// asked for its slots, and the usage plugin simply counts nothing from it.
+fn metrics_deltas(base: &str, models: &[SlotModel], state: &mut MetricsState) -> Vec<MetricsDelta> {
+    let mut ask_by_model = true;
+    let mut out = Vec::new();
+    for model in models.iter().filter(|model| model.loaded) {
+        let Some((start_time, counters)) = metrics_for(base, &model.name, &mut ask_by_model)
+        else {
+            continue;
+        };
+        let Some((prompt, generated)) = state.delta(base, &model.name, start_time, counters)
+        else {
+            continue;
+        };
+        out.push(MetricsDelta {
+            model: model.name.clone(),
+            prompt,
+            generated,
+        });
+    }
+    out
+}
+
+/// Ask `/metrics` for one model: the router form first, falling back to the
+/// plain path and remembering the winner for the rest of the round, like
+/// `slots_for`. A router needs `?model=` and refuses the plain path; a
+/// single-model server is the other way round.
+fn metrics_for(
+    base: &str,
+    model: &str,
+    ask_by_model: &mut bool,
+) -> Option<(Option<u64>, MetricsCounters)> {
+    let found = metrics_of(base, model, *ask_by_model);
+    if found.is_none() && *ask_by_model {
+        *ask_by_model = false;
+        metrics_of(base, model, false)
+    } else {
+        found
+    }
+}
+
+fn metrics_of(
+    base: &str,
+    model: &str,
+    with_model: bool,
+) -> Option<(Option<u64>, MetricsCounters)> {
+    let path = if with_model {
+        format!("/metrics?model={}", url_encode(model))
+    } else {
+        "/metrics".to_owned()
+    };
+    let raw = get_raw(base, &path).ok()?;
+    let (head, body) = response_parts(&raw)?;
+    let counters = parse_metrics(&body)?;
+    Some((parse_start_time(&head), counters))
 }
 
 // -------------------------------------------------------------------- state
@@ -812,13 +1015,16 @@ pub(crate) fn sparkline(values: &[f64], cells: usize) -> String {
 /// waits on a network.
 pub(crate) fn spawn(receive: mpsc::Receiver<Vec<String>>, send: mpsc::Sender<Report>) {
     thread::spawn(move || {
+        // The metrics baselines live as long as the poller: each poll diffs
+        // against the one before, so the state must outlive the rounds.
+        let mut metrics = MetricsState::default();
         loop {
             thread::sleep(POLL_INTERVAL);
             let Some(endpoints) = receive.try_iter().last() else {
                 continue;
             };
             for endpoint in endpoints {
-                if send.send(probe(&endpoint)).is_err() {
+                if send.send(probe(&endpoint, &mut metrics)).is_err() {
                     return; // the UI thread is gone
                 }
             }

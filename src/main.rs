@@ -237,6 +237,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // Name the backend a probe already proved, so the stats pane shows it
         // while the stream is still running.
         tui.app.apply_backend_verdicts();
+        // Encrypted sessions show only a byte count; clean them once their
+        // bytes stop, the way a finished readable chat is auto-cleaned.
+        tui.app.auto_clean_encrypted();
         // Feed the token-rate meters before drawing, so the header shows the
         // throughput of the packets that just arrived.
         tui.app.sample_rates(Instant::now());

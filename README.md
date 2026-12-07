@@ -99,8 +99,9 @@ once, `m` merges the selected chat into the previous one as a continuation,
 attach it), `u` ungroups it, `t` hides or shows the request sections, `s` shows
 or hides the llama.cpp slot rows under the header, `S` opens the stats view, `d` writes
 `~/chat-id-{id}.log`, `c` toggles auto-clean (on by default: closes sessions
-that finish with `tool_calls`, `stop` or `end_turn`, never a session still
-streaming), `r` renames the current chat (`Enter` saves, `Esc` cancels, blank
+that finish with `tool_calls`, `stop` or `end_turn`, and encrypted sessions
+once their bytes stop — there is nothing to see in them anyway; never a
+session still streaming), `r` renames the current chat (`Enter` saves, `Esc` cancels, blank
 clears), `R` asks a local model for a short name, `?` toggles the full keymap,
 and `q` quits. The
 bottom line shows the status message; the keymap is one `?` press away.

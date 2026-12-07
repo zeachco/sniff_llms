@@ -181,6 +181,37 @@ impl App {
         turn.push_chars(SegKind::Encrypted, estimated_chars(session.received) - before);
     }
 
+    /// Auto-clean encrypted sessions the way finished readable chats are
+    /// cleaned: an encrypted chat shows only a byte count, so once its bytes
+    /// have stopped for the live-grace window there is nothing to see, and
+    /// nothing to keep. A session whose bytes still move is running, and a
+    /// chat a transcript fills with real content no longer finishes as
+    /// `encrypted`, so neither is touched here.
+    pub(crate) fn auto_clean_encrypted(&mut self) {
+        if !self.auto_clean {
+            return;
+        }
+        let done: Vec<usize> = self
+            .chats
+            .iter()
+            .enumerate()
+            .filter(|(_, chat)| chat.finish() == Some(ENCRYPTED) && chat.is_cleanable())
+            .map(|(index, _)| index)
+            .rev()
+            .collect();
+        if done.is_empty() {
+            return;
+        }
+        let cleaned = done.len();
+        for index in done {
+            self.close_at(index);
+        }
+        self.status = format!(
+            "auto-cleaned {cleaned} encrypted chat{} · nothing to see",
+            if cleaned == 1 { "" } else { "s" }
+        );
+    }
+
     /// Read what the followed transcripts gained and add it to their chats:
     /// one turn for each API response, with its thinking, text and tool calls.
     pub(crate) fn follow_transcripts(&mut self) {

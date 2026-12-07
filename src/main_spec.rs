@@ -239,6 +239,83 @@ fn make_idle(app: &mut App, id: &str) {
     chat.last_activity = Instant::now() - Duration::from_secs(120);
 }
 
+/// A chat booked from an unreadable session: only a byte count to show, and
+/// the `encrypted` finish reason the plugins set while its bytes move.
+fn encrypted_chat(id: &str) -> Chat {
+    let mut chat = Chat::new(
+        id.into(),
+        None,
+        "encrypted".into(),
+        "f".into(),
+        None,
+        None,
+        None,
+    );
+    chat.turns
+        .last_mut()
+        .expect("a chat always has a turn")
+        .finish = Some("encrypted".into());
+    chat
+}
+
+#[test]
+fn auto_clean_closes_idle_encrypted_chats() {
+    let mut app = App::new();
+    app.chats.push(encrypted_chat("e1"));
+    make_idle(&mut app, "e1");
+
+    app.auto_clean_encrypted();
+
+    assert!(
+        app.chats.is_empty(),
+        "an encrypted chat with nothing to see is auto-cleaned"
+    );
+    assert!(app.ignored.contains("e1"), "cleaned id is forgotten");
+    assert!(app.status.contains("auto-cleaned 1 encrypted"), "{}", app.status);
+}
+
+#[test]
+fn auto_clean_keeps_encrypted_chats_that_still_move_bytes() {
+    let mut app = App::new();
+    app.chats.push(encrypted_chat("e1"));
+
+    app.auto_clean_encrypted();
+
+    assert_eq!(
+        app.chats.len(),
+        1,
+        "an encrypted session inside the live-grace window is still running"
+    );
+}
+
+#[test]
+fn auto_clean_off_keeps_encrypted_chats() {
+    let mut app = App::new();
+    app.auto_clean = false;
+    app.chats.push(encrypted_chat("e1"));
+    make_idle(&mut app, "e1");
+
+    app.auto_clean_encrypted();
+
+    assert_eq!(app.chats.len(), 1, "auto-clean off keeps everything");
+}
+
+#[test]
+fn auto_clean_encrypted_leaves_readable_chats_alone() {
+    let mut app = App::new();
+    app.auto_clean = false;
+    app.response("f", delta_response("c1", json!({"content": "hi"}), Some("stop")));
+    make_idle(&mut app, "c1");
+
+    app.auto_clean_encrypted();
+
+    assert_eq!(
+        app.chats.len(),
+        1,
+        "a readable chat is cleaned by its own finish-reason path, not this one"
+    );
+}
+
 #[test]
 fn clean_done_keeps_only_streaming_chats() {
     let mut app = App::new();

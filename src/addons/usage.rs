@@ -44,6 +44,10 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(30);
 const HOUR_KEY_CHARS: usize = 13;
 /// The model name of a server that is not a router: its log has no port.
 const SINGLE_SERVER: &str = "llama-server";
+/// The one bucket every model the router could not name lands in. Older builds
+/// labelled each of them by its port, `port 33435`, which split the traffic of
+/// all the unnamed models into one row per port.
+const UNKNOWN_MODEL: &str = "unknown";
 /// Cells of the bar that compares the periods of the table.
 const BAR_CELLS: usize = 10;
 /// Models named on one table row; the others are in the row total only.
@@ -117,11 +121,9 @@ impl Parser {
         let (port, message) = port_prefix(message);
         let tokens = timing_tokens(message)?;
         let model = match port {
-            Some(port) => self
-                .ports
-                .get(port)
-                .cloned()
-                .unwrap_or_else(|| format!("port {port}")),
+            Some(port) => self.ports.get(port).cloned().unwrap_or_else(|| {
+                UNKNOWN_MODEL.to_owned()
+            }),
             None => SINGLE_SERVER.to_owned(),
         };
         let counts = if message.contains("prompt eval time") {
@@ -258,13 +260,28 @@ pub(crate) fn parse_store(text: &str) -> Hours {
         ) else {
             continue;
         };
-        hours.entry((hour, model.to_owned())).or_default().add(Counts {
-            requests,
-            prompt,
-            generated,
-        });
+        hours
+            .entry((hour, normalize_model(model).to_owned()))
+            .or_default()
+            .add(Counts {
+                requests,
+                prompt,
+                generated,
+            });
     }
     hours
+}
+
+/// Older builds named a model the router could not identify by its port,
+/// `port 33435`. Those are all one bucket now, so a stored line of that shape
+/// is folded into `unknown` as the store is read.
+fn normalize_model(model: &str) -> &str {
+    match model.strip_prefix("port ") {
+        Some(rest) if !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit()) => {
+            UNKNOWN_MODEL
+        }
+        _ => model,
+    }
 }
 
 /// The totals of the store and of the journal as one set.

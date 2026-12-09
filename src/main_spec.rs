@@ -3306,7 +3306,7 @@ fn the_header_rate_does_not_count_external_backends() {
 // ------------------------------------------------------ metrics token source
 
 use crate::addons::llamacpp::{MetricsCounters, parse_metrics};
-use crate::addons::usage::{Hours, Usage, merge_summed, now_hour};
+use crate::addons::usage::{Hours, Parser, Usage, merge_summed, now_hour, parse_store};
 
 #[test]
 fn metrics_body_yields_the_two_counters() {
@@ -3464,5 +3464,54 @@ fn now_hour_has_the_shape_of_an_hour_key() {
     assert!(
         hour[11..].parse::<u8>().is_ok_and(|hour| hour < 24),
         "{hour} has no hour of the day"
+    );
+}
+
+#[test]
+fn unidentified_ports_fold_into_one_unknown_bucket() {
+    // The router names a model when it spawns it, and the timing lines that
+    // follow carry only the port. A port with no spawn line is unidentified.
+    let mut parser = Parser::default();
+    let spawn = "2026-12-08T19:00:00.000000-05:00 box llama-router[1]: "
+        .to_owned()
+        + "spawning server instance with name=Qwen4-35B-A3B on port 33435";
+    assert!(parser.line(&spawn).is_none(), "a spawn line names, no sample");
+    // A port the spawn named uses that name.
+    let known = "2026-12-08T19:00:01.000000-05:00 box llama-router[1]: "
+        .to_owned()
+        + "[33435] print_timing: eval time = 100.0 ms / 42 tokens (3.0 ms per token)";
+    let sample = parser.line(&known).expect("a timing line is a sample");
+    assert_eq!(sample.model, "Qwen4-35B-A3B");
+    assert_eq!(sample.counts.generated, 42);
+    // A port with no spawn line is the one generic bucket, not `port 54321`.
+    let unknown = "2026-12-08T19:00:02.000000-05:00 box llama-router[1]: "
+        .to_owned()
+        + "[54321] print_timing: eval time = 100.0 ms / 7 tokens (3.0 ms per token)";
+    let sample = parser.line(&unknown).expect("a timing line is a sample");
+    assert_eq!(sample.model, "unknown");
+}
+
+#[test]
+fn stored_port_rows_regroup_into_unknown() {
+    // Older builds wrote one row per unidentified port. Reading the store folds
+    // them all into the single `unknown` bucket, so they are not split again.
+    let text = "2026-12-08T19\tport 33435\t1\t5\t42\n\
+                2026-12-08T19\tport 54321\t1\t5\t7\n\
+                2026-12-08T19\tQwen4-35B-A3B\t1\t5\t3";
+    let hours = parse_store(text);
+    let unknown = hours
+        .iter()
+        .filter(|((_, model), _)| model == "unknown")
+        .map(|(_, counts)| counts.generated)
+        .sum::<u64>();
+    assert_eq!(unknown, 49, "both port rows fold into unknown");
+    assert!(
+        !hours.keys().any(|(_, model)| model.starts_with("port ")),
+        "no `port N` row survives"
+    );
+    assert_eq!(
+        hours[&("2026-12-08T19".to_owned(), "Qwen4-35B-A3B".to_owned())].generated,
+        3,
+        "a named model is untouched"
     );
 }

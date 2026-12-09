@@ -18,12 +18,10 @@ use ratatui::text::{Line, Span};
 const RATE_GRAPH_CELLS: usize = 20;
 
 /// The header: the total token rate of every session, then the plugin's slot
-/// rows unless the user hid them with `s`.
+/// rows.
 pub(crate) fn lines(app: &App, width: usize) -> Vec<Line<'static>> {
     let mut lines = vec![throughput_line(app)];
-    if app.llamacpp.show {
-        lines.extend(app.llamacpp.rows(&mut |endpoint| app.server_rate(endpoint)));
-    }
+    lines.extend(app.llamacpp.rows(&mut |endpoint| app.server_rate(endpoint)));
     lines.into_iter().map(|line| fit(line, width)).collect()
 }
 

@@ -2319,13 +2319,6 @@ fn the_header_shows_the_total_rate_then_the_plugin_rows() {
     assert!(summary.contains("1/2 slots"), "{summary}");
     let model_row = lines[1].to_string();
     assert!(model_row.contains("Qwen3.8-Flash-Next"), "{model_row}");
-
-    app.llamacpp.show = false;
-    assert_eq!(
-        crate::ui::header::lines(&app, 80).len(),
-        1,
-        "s hides the plugin rows"
-    );
 }
 
 #[test]
@@ -2479,21 +2472,6 @@ fn draw_puts_the_header_above_the_tabs() {
         rows[11].contains("? keys"),
         "the status line stays on the last row: {}",
         rows[11]
-    );
-
-    app.llamacpp.show = false;
-    terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
-    let buffer = terminal.backend().buffer().clone();
-    let second = (0..w)
-        .map(|x| buffer.cell((x, 1)).unwrap().symbol())
-        .collect::<String>();
-    assert!(
-        !second.contains("Qwen3.8"),
-        "hiding the plugin gives the body that row back: {second}"
-    );
-    assert!(
-        second.contains("conversations"),
-        "the tab box moved up into row 1: {second}"
     );
 }
 

@@ -756,15 +756,12 @@ impl Server {
 
 /// The plugin's view of the llama.cpp servers the captured sessions use.
 pub(crate) struct LlamaCpp {
-    /// `s` hides the plugin's rows when the terminal is short.
-    pub(crate) show: bool,
     servers: BTreeMap<String, Server>,
 }
 
 impl Default for LlamaCpp {
     fn default() -> Self {
         Self {
-            show: true,
             servers: BTreeMap::new(),
         }
     }

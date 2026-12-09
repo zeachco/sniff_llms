@@ -233,7 +233,7 @@ fn handle_navigation(app: &mut App, code: KeyCode) {
 }
 
 /// Panels and views: the help panel, the tab filter, the next running chat,
-/// the request toggle, the stats view, and the llama.cpp slot rows in the header.
+/// the request toggle, and the stats view.
 fn handle_view_toggle(app: &mut App, code: KeyCode) {
     match code {
         KeyCode::Char('?') => app.help = !app.help,
@@ -244,16 +244,6 @@ fn handle_view_toggle(app: &mut App, code: KeyCode) {
         KeyCode::Char('n') => app.next_running(),
         KeyCode::Char('t') => app.toggle_requests(),
         KeyCode::Char('S') => app.usage.toggle(),
-        // The header's llama.cpp rows: which model sits on which server, and
-        // how many of its slots are busy.
-        KeyCode::Char('s') => {
-            app.llamacpp.show = !app.llamacpp.show;
-            app.status = if app.llamacpp.show {
-                "llama.cpp slot rows on".into()
-            } else {
-                "llama.cpp slot rows off".into()
-            }
-        }
         _ => {}
     }
 }

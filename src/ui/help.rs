@@ -11,7 +11,7 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 type Entry = (&'static str, &'static str);
 
 /// The left column: the keys of the chat view.
-const CHAT_KEYS: [Entry; 21] = [
+const CHAT_KEYS: [Entry; 20] = [
     ("", "chats"),
     ("←/→", "select chat"),
     ("↑/↓", "scroll"),
@@ -25,7 +25,6 @@ const CHAT_KEYS: [Entry; 21] = [
     ("g", "group"),
     ("u", "ungroup"),
     ("t", "requests on/off"),
-    ("s", "slot rows on/off"),
     ("d", "dump"),
     ("o", "open transcript"),
     ("c", "auto-clean on/off"),

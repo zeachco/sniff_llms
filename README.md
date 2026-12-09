@@ -96,8 +96,8 @@ scroll, `Home`/`PgUp`/`PgDn` jump to the top or page the body, `End` resumes
 following, `x` closes and forgets a chat, `X` closes every finished chat at
 once, `m` merges the selected chat into the previous one as a continuation,
 `g` marks the selected tab as a group parent (press it again on the child to
-attach it), `u` ungroups it, `t` hides or shows the request sections, `s` shows
-or hides the llama.cpp slot rows under the header, `S` opens the stats view, `d` writes
+attach it), `u` ungroups it, `t` hides or shows the request sections, `S` opens
+the stats view, `d` writes
 `~/chat-id-{id}.log`, `c` toggles auto-clean (on by default: closes sessions
 that finish with `tool_calls`, `stop` or `end_turn`, and encrypted sessions
 once their bytes stop — there is nothing to see in them anyway; never a

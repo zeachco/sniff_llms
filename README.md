@@ -50,6 +50,13 @@ router mirrors the same response ID across multiple port pairs, the first
 observed flow owns one conversation tab and chunks from the other legs are
 ignored, preventing duplicated streamed output.
 
+llama.cpp's `/systemone` endpoint (a decision model, for example a classifier)
+is also read. Its bodies have no `messages`, no `choices` and no response id,
+so they are shown in the chat shape: the questions and their options as the
+system message, the `state` as the user message, and the answer as the choice,
+its confidence and the probability of each option. The chat id is made from
+the response content.
+
 Requests are composed into threads, and a response that continues a previous
 one is appended to the same tab instead of opening a new one. The evidence, in
 order:

@@ -883,6 +883,42 @@ fn continuation_matches_by_tool_call_id_without_a_previous_request() {
     assert_eq!(app.chats[0].turns.len(), 2);
 }
 
+/// A decision model has no `messages`, no `choices` and no response id. The
+/// request and the response still make one chat, and the copy of the response
+/// that a router shows on a second connection does not make a second chat.
+#[test]
+fn systemone_classification_shows_input_and_choices() {
+    let mut app = App::new();
+    let mut start = request_start(5000, &[]);
+    start.payload = start.payload.replace("/v1/chat/completions", "/v1/systemone");
+    app.packet(start);
+    app.packet(request_body(5000, json!({
+        "model": "nimble",
+        "state": {"subject": "Your parcel", "body": "Tracking 123."},
+        "questions": {"class": {"type": "choice", "instructions": "Which class?",
+            "criteria": {"shipment": "A parcel notice.", "keep": "Anything else."}}},
+    })));
+    let answer = json!({
+        "model": "nimble",
+        "answers": {"class": {"type": "choice", "choice": "shipment", "confidence": 0.98,
+            "probabilities": {"keep": 0.01, "shipment": 0.99}}},
+        "usage": {"input_tokens": 208, "output_tokens": 0},
+    });
+    app.packet(response_packet(5000, answer.clone()));
+    // The second connection of a router: same response, other port.
+    app.packet(request_start(6000, &[]));
+    app.packet(response_packet(6000, answer));
+    assert_eq!(app.flows.len(), 2);
+    assert_eq!(app.chats.len(), 1, "the mirrored copy makes no second chat");
+    let chat = &app.chats[0];
+    assert_eq!((chat.model.as_str(), chat.finish()), ("nimble", Some("stop")));
+    assert_eq!(chat.last().answer, "class: shipment (confidence 0.98)\n  shipment   99.00%\n  keep        1.00%\n");
+    let shown = render_chat(chat);
+    for expected in ["Which class?", "- shipment: A parcel notice.", "subject: Your parcel", "prompt 208"] {
+        assert!(shown.contains(expected), "missing {expected:?} in:\n{shown}");
+    }
+}
+
 fn request_start(client_port: u16, headers: &[(&str, &str)]) -> Packet {
     let mut payload = String::from("POST /v1/chat/completions HTTP/1.1\r\n");
     for (name, value) in headers {

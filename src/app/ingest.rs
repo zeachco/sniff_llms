@@ -6,6 +6,7 @@ use crate::chat::Chat;
 use crate::chat::turn::Turn;
 use crate::json::str_field;
 use crate::subagent::looks_like_subagent_request;
+use crate::systemone;
 use crate::wire::{
     Dir, Packet, classify, detect_backend, extract_objects, framed_direction, is_llm_response,
     is_request, looks_like_llm, parse_header, path_from_request, thread_key_from_headers, user_agent_from_headers,
@@ -89,7 +90,7 @@ impl App {
             flow.response_buf.push_str(&packet.payload);
             flow.response_buf.push('\n');
             for object in extract_objects(&mut flow.response_buf) {
-                self.response(&key, object);
+                self.response(&key, systemone::response(&object).unwrap_or(object));
             }
             return;
         }
@@ -104,6 +105,7 @@ impl App {
         flow.request_buf.push_str(&packet.payload);
         flow.request_buf.push('\n');
         for object in extract_objects(&mut flow.request_buf) {
+            let object = systemone::request(&object).unwrap_or(object);
             if is_request(&object) {
                 flow.capture_request(object);
             }

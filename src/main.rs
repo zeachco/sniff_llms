@@ -9,6 +9,7 @@ mod namer;
 mod rate;
 mod style;
 mod subagent;
+mod systemone;
 mod text;
 mod transcript;
 mod ui;

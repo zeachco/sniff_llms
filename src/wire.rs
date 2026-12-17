@@ -73,6 +73,7 @@ pub(crate) fn looks_like_llm(payload: &str) -> bool {
         || p.contains("\"messages\"")
         || p.contains("\"completion\"")
         || p.contains("\"tool_calls\"")
+        || p.contains("/systemone")
 }
 
 /// Headers a client uses to declare a stable conversation identity. The value

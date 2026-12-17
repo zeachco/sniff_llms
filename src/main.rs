@@ -259,6 +259,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // Name the backend a probe already proved, so the stats pane shows it
         // while the stream is still running.
         tui.app.apply_backend_verdicts();
+        // Close the finished chats that have been idle for the grace window.
+        tui.app.auto_clean_finished();
         // Encrypted sessions show only a byte count; clean them once their
         // bytes stop, the way a finished readable chat is auto-cleaned.
         tui.app.auto_clean_encrypted();

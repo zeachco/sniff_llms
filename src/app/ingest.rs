@@ -141,18 +141,7 @@ impl App {
             chat.backend = Some(backend.to_string());
         }
         let turn = chat.turns.last_mut().expect("chat has a turn");
-        if !turn.apply_chunk(&value) {
-            return;
-        }
-        let auto = self
-            .chats[index]
-            .finish()
-            .and_then(|f| self.auto_clean_reason(f));
-        if let Some(reason) = auto {
-            let id = self.chats[index].id().to_owned();
-            self.close_at(index);
-            self.status = format!("auto-cleaned {id} ({reason})");
-        }
+        turn.apply_chunk(&value);
     }
     /// A response id seen for the first time starts a turn: the next one of the
     /// chat it continues, or the first of a new chat. Returns the chat's index.

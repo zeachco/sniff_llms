@@ -99,8 +99,8 @@ once, `m` merges the selected chat into the previous one as a continuation,
 attach it), `u` ungroups it, `t` hides or shows the request sections, `S` opens
 the stats view, `d` writes
 `~/chat-id-{id}.log`, `c` toggles auto-clean (on by default: closes sessions
-that finish with `tool_calls`, `stop` or `end_turn`, and encrypted sessions
-once their bytes stop — there is nothing to see in them anyway; never a
+that finished with `tool_calls`, `stop` or `end_turn` 30 seconds after their
+last chunk, and encrypted sessions once their bytes stop — there is nothing to see in them anyway; never a
 session still streaming), `r` renames the current chat (`Enter` saves, `Esc` cancels, blank
 clears), `R` asks a local model for a short name, `?` toggles the full keymap,
 and `q` quits. The
@@ -227,9 +227,10 @@ else is named as such and not asked again. A router needs the model name on
 first and falls back. Polls run every 2 seconds on their own thread, so a slow
 server cannot stall the UI, and at most 8 endpoints are asked per round.
 
-Auto-clean (key `a`) closes a chat as soon as it finishes with a matching
-reason. It cycles: off → tool_calls → stop → length → content_filter → off. The
-current rule is always shown in the bottom bar.
+Auto-clean (key `c`, on by default) closes a chat that finished with
+`tool_calls`, `stop` or `end_turn`, 30 seconds after its last chunk. The wait
+keeps a response that is not streamed visible: it arrives as one object that
+already carries its finish reason.
 
 `X` cleans the tab bar in one press: it closes every chat that has finished and
 keeps the others. `X` keeps a chat while its last turn is still streaming (no

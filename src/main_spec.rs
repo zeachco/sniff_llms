@@ -194,8 +194,10 @@ fn tab_bar_click_ranges_cover_each_visible_tab_in_order() {
 fn auto_clean_closes_chats_matching_finish_reason() {
     let mut app = App::new();
     for (index, reason) in ["tool_calls", "stop", "end_turn"].iter().enumerate() {
+        // One flow each: on a shared flow, the response after a `tool_calls`
+        // finish is the next turn of that chat.
         app.response(
-            "f",
+            &format!("f{index}"),
             delta_response(
                 &format!("c{index}"),
                 json!({"content": "hi"}),
@@ -203,7 +205,14 @@ fn auto_clean_closes_chats_matching_finish_reason() {
             ),
         );
     }
-    assert!(app.chats.is_empty(), "finished chats should be auto-cleaned");
+    assert_eq!(app.chats.len(), 3, "a finished chat stays for the grace window");
+    app.auto_clean_finished();
+    assert_eq!(app.chats.len(), 3, "a chat that just finished is not cleaned");
+    for index in 0..3 {
+        make_idle(&mut app, &format!("c{index}"));
+    }
+    app.auto_clean_finished();
+    assert!(app.chats.is_empty(), "finished idle chats should be auto-cleaned");
     for index in 0..3 {
         assert!(app.ignored.contains(&format!("c{index}")));
     }
@@ -213,6 +222,8 @@ fn auto_clean_closes_chats_matching_finish_reason() {
 fn auto_clean_keeps_streaming_chats() {
     let mut app = App::new();
     app.response("f", delta_response("c1", json!({"content": "hi"}), None));
+    make_idle(&mut app, "c1");
+    app.auto_clean_finished();
     assert_eq!(
         app.chats.len(),
         1,
@@ -225,6 +236,8 @@ fn auto_clean_off_keeps_finished_chats() {
     let mut app = App::new();
     app.auto_clean = false;
     app.response("f", delta_response("c1", json!({}), Some("tool_calls")));
+    make_idle(&mut app, "c1");
+    app.auto_clean_finished();
     assert_eq!(app.chats.len(), 1);
 }
 

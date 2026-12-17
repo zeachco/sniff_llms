@@ -23,8 +23,9 @@ use std::time::{Duration, Instant};
 /// does not make it flicker.
 const RATE_WINDOW: Duration = Duration::from_secs(10);
 
-/// Finish reasons auto-clean closes a session for. A session that is still
-/// streaming has no finish reason, so it is never auto-cleaned.
+/// Finish reasons auto-clean closes a session for, once the session is idle.
+/// A session that is still streaming has no finish reason, so it is never
+/// auto-cleaned.
 const AUTO_CLEAN_REASONS: [&str; 3] = ["tool_calls", "stop", "end_turn"];
 
 pub(crate) struct App {
@@ -33,8 +34,8 @@ pub(crate) struct App {
     pub(crate) selected: usize,
     pub(crate) ignored: HashSet<String>,
     pub(crate) status: String,
-    /// When on, a session is closed as soon as it finishes with one of
-    /// `AUTO_CLEAN_REASONS`. `c` toggles it.
+    /// When on, a session that finished with one of `AUTO_CLEAN_REASONS` is
+    /// closed after the live-grace window. `c` toggles it.
     pub(crate) auto_clean: bool,
     pub(crate) rename: Option<String>,
     /// The tab filter: the tab bar shows only the chats that match this text.
@@ -128,11 +129,36 @@ impl App {
     fn index_of(&self, id: &str) -> Option<usize> {
         self.chats.iter().position(|c| c.id() == id)
     }
-    /// The finish reason that auto-clean closes a chat for, if any: one of
-    /// `AUTO_CLEAN_REASONS`, and only while `auto_clean` is on. A chat still
-    /// streaming has no finish reason, so it never reaches this.
-    fn auto_clean_reason(&self, finish: &str) -> Option<String> {
-        (self.auto_clean && AUTO_CLEAN_REASONS.contains(&finish)).then(|| finish.to_string())
+    /// Close each chat that finished with one of `AUTO_CLEAN_REASONS` and has
+    /// been idle for the live-grace window, while `auto_clean` is on. The wait
+    /// matters for a response that is not streamed: its one object is the
+    /// first and the last, so closing at the finish reason would close the
+    /// chat before it is ever drawn. It also keeps a chat that ended with
+    /// `tool_calls` open for its next turn.
+    pub(crate) fn auto_clean_finished(&mut self) {
+        if !self.auto_clean {
+            return;
+        }
+        let done: Vec<usize> = (0..self.chats.len())
+            .rev()
+            .filter(|&index| {
+                let chat = &self.chats[index];
+                chat.is_cleanable() && chat.finish().is_some_and(|f| AUTO_CLEAN_REASONS.contains(&f))
+            })
+            .collect();
+        let Some(&last) = done.last() else {
+            return;
+        };
+        self.status = match done.len() {
+            1 => {
+                let chat = &self.chats[last];
+                format!("auto-cleaned {} ({})", chat.id(), chat.finish().unwrap_or_default())
+            }
+            count => format!("auto-cleaned {count} finished chats"),
+        };
+        for index in done {
+            self.close_at(index);
+        }
     }
     /// Estimated output tokens of every open chat that is not external: the
     /// header counts what this machine generates, not what a remote API does.
